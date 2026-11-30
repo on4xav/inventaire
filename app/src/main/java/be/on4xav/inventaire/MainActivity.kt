@@ -135,7 +135,7 @@ class MainActivity : AppCompatActivity() {
 
         dernierEmplacement = prefs.getString(CLE_DERNIER_EMPL, "").orEmpty()
         modeTexteArticle = prefs.getBoolean(CLE_MODE_ARTICLE, false)
-        modeTexteEmplacement = prefs.getBoolean(CLE_MODE_EMPL, false)
+        modeTexteEmplacement = prefs.getBoolean(CLE_MODE_EMPL, true) // emplacement : texte par défaut
 
         adaptateur = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
         b.liste.adapter = adaptateur
@@ -820,6 +820,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val CLE_DERNIER_EMPL = "dernier_emplacement"
         private const val CLE_MODE_ARTICLE = "mode_texte_article"
-        private const val CLE_MODE_EMPL = "mode_texte_emplacement"
+        private const val CLE_MODE_EMPL = "mode_texte_emplacement_v2"
     }
 }

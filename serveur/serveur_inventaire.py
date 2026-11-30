@@ -28,6 +28,11 @@ PHOTOS = os.environ.get("INVENTAIRE_PHOTOS", os.path.join(DOSSIER, "photos"))
 os.makedirs(PHOTOS, exist_ok=True)
 ID_VALIDE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
+# Quantités converties en pièces (un carton = quantite × par_carton)
+CARTONS = "SUM(CASE WHEN unite = 'carton' THEN quantite ELSE 0 END)"
+VRAC = "SUM(CASE WHEN unite = 'carton' THEN 0 ELSE quantite END)"
+PIECES = "SUM(CASE WHEN unite = 'carton' THEN quantite * par_carton ELSE quantite END)"
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 Mo par requête
 
@@ -88,6 +93,10 @@ def initialiser():
     colonnes = [r[1] for r in c.execute("PRAGMA table_info(saisies)")]
     if "emplacement" not in colonnes:
         c.execute("ALTER TABLE saisies ADD COLUMN emplacement TEXT NOT NULL DEFAULT ''")
+    if "unite" not in colonnes:
+        c.execute("ALTER TABLE saisies ADD COLUMN unite TEXT NOT NULL DEFAULT 'piece'")
+        c.execute("ALTER TABLE saisies ADD COLUMN par_carton INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE saisies ADD COLUMN sous_pieces INTEGER")
     if c.execute("SELECT COUNT(*) FROM inventaires WHERE actif = 1").fetchone()[0] == 0:
         maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         c.execute(
@@ -122,18 +131,24 @@ def recevoir():
             ident = str(s["id"])
             ref = str(s["reference"]).strip()
             qte = int(s["quantite"])
+            unite = "carton" if s.get("unite") == "carton" else "piece"
+            par_carton = int(s.get("par_carton") or 0)
+            sp = s.get("sous_pieces")
+            sous_pieces = int(sp) if sp not in (None, "") else None
         except (KeyError, ValueError, TypeError):
             continue
         if not ident or not ref:
             continue
         # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
-            "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement, "
+            "unite, par_carton, sous_pieces) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite, "
-            "emplacement = excluded.emplacement",
+            "emplacement = excluded.emplacement, unite = excluded.unite, par_carton = excluded.par_carton, "
+            "sous_pieces = excluded.sous_pieces",
             (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil,
-             str(s.get("emplacement", "")).strip()[:60]),
+             str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces),
         )
         n += cur.rowcount
     db().commit()
@@ -219,14 +234,14 @@ PAGE = """<!doctype html>
  </div>
  <div class="cols">
   <div><h3>Totaux par référence</h3>
-   <table><tr><th>Photo</th><th>Référence</th><th>Quantité</th><th>Saisies</th></tr>
+   <table><tr><th>Photo</th><th>Référence</th><th>Cartons</th><th>Pièces vrac</th><th>Total pièces</th><th>Saisies</th></tr>
    {% for t in totaux %}<tr><td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>
-     <td>{{ t.reference }}</td><td class="n">{{ t.total }}</td><td class="n">{{ t.nb }}</td></tr>
-   {% else %}<tr><td colspan="4">Aucune saisie pour l'instant</td></tr>{% endfor %}
+     <td>{{ t.reference }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{{ t.nb }}</td></tr>
+   {% else %}<tr><td colspan="6">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div>
   <div><h3>Dernières saisies</h3>
    <table><tr><th>Heure</th><th>Référence</th><th>Emplacement</th><th>Qté</th><th>Téléphone</th><th></th></tr>
-   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td>{{ s.emplacement }}</td><td class="n">{{ s.quantite }}</td><td>{{ s.appareil }}</td>
+   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td>{{ s.emplacement }}</td><td class="n">{% if s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% if s.sous_pieces is not none %} + {{ s.sous_pieces }} s-p{% endif %}{% endif %}</td><td>{{ s.appareil }}</td>
      <td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td></tr>
    {% endfor %}
    </table></div>
@@ -245,12 +260,12 @@ PAGE = """<!doctype html>
 def accueil():
     inv = inventaire_actif()
     stats = db().execute(
-        "SELECT COUNT(DISTINCT reference) refs, COALESCE(SUM(quantite),0) pieces, COUNT(*) saisies, "
+        f"SELECT COUNT(DISTINCT reference) refs, COALESCE({PIECES},0) pieces, COUNT(*) saisies, "
         "COUNT(DISTINCT appareil) appareils FROM saisies WHERE inventaire = ?",
         (inv["id"],),
     ).fetchone()
     totaux = db().execute(
-        "SELECT reference, SUM(quantite) total, COUNT(*) nb FROM saisies WHERE inventaire = ? "
+        f"SELECT reference, {CARTONS} cartons, {VRAC} vrac, {PIECES} total, COUNT(*) nb FROM saisies WHERE inventaire = ? "
         "GROUP BY reference ORDER BY reference",
         (inv["id"],),
     ).fetchall()
@@ -295,24 +310,28 @@ def export(inv_id, genre):
     sortie = io.StringIO()
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     if genre == "totaux":
-        w.writerow(["reference", "quantite_totale", "nb_saisies"])
+        w.writerow(["reference", "cartons", "pieces_vrac", "total_pieces", "nb_saisies"])
         for r in db().execute(
-            "SELECT reference, SUM(quantite), COUNT(*) FROM saisies WHERE inventaire = ? "
+            f"SELECT reference, {CARTONS}, {VRAC}, {PIECES}, COUNT(*) FROM saisies WHERE inventaire = ? "
             "GROUP BY reference ORDER BY reference", (inv_id,)
         ):
             w.writerow(list(r))
     elif genre == "emplacements":
-        w.writerow(["emplacement", "reference", "quantite"])
+        w.writerow(["emplacement", "reference", "cartons", "pieces_vrac", "total_pieces"])
         for r in db().execute(
-            "SELECT emplacement, reference, SUM(quantite) FROM saisies WHERE inventaire = ? "
+            f"SELECT emplacement, reference, {CARTONS}, {VRAC}, {PIECES} FROM saisies WHERE inventaire = ? "
             "GROUP BY emplacement, reference ORDER BY emplacement, reference", (inv_id,)
         ):
             w.writerow(list(r))
     else:
-        w.writerow(["date", "reference", "emplacement", "quantite", "source", "telephone", "recu", "photo"])
+        w.writerow(["date", "emplacement", "reference", "unite", "quantite", "pieces_par_carton", "total_pieces",
+                    "sous_pieces", "source", "telephone", "recu", "photo"])
         avec_photo = ids_avec_photo()
         for r in db().execute(
-            "SELECT date, reference, emplacement, quantite, source, appareil, recu, id FROM saisies "
+            "SELECT date, emplacement, reference, CASE WHEN unite = 'carton' THEN 'carton' ELSE 'pièce' END, "
+            "quantite, CASE WHEN unite = 'carton' THEN par_carton END, "
+            "CASE WHEN unite = 'carton' THEN quantite * par_carton ELSE quantite END, "
+            "sous_pieces, source, appareil, recu, id FROM saisies "
             "WHERE inventaire = ? ORDER BY date", (inv_id,)
         ):
             ligne = list(r)

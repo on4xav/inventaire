@@ -215,6 +215,34 @@
                 android:layout_marginTop="6dp"
                 android:textSize="20sp" />
 
+            <!-- Carton ou pièce -->
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/groupeUnite"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <Button
+                    android:id="@+id/btnUniteCarton"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="58dp"
+                    android:layout_weight="1"
+                    android:text="📦 Carton"
+                    android:textSize="19sp" />
+
+                <Button
+                    android:id="@+id/btnUnitePiece"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="58dp"
+                    android:layout_weight="1"
+                    android:text="Pièce"
+                    android:textSize="19sp" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -256,6 +284,68 @@
                     android:text="+"
                     android:textSize="24sp" />
             </LinearLayout>
+
+            <!-- Mode carton : pièces par carton (mémorisé par référence) -->
+            <LinearLayout
+                android:id="@+id/zoneParCarton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Pièces par carton :"
+                    android:textSize="18sp" />
+
+                <EditText
+                    android:id="@+id/parCarton"
+                    android:layout_width="100dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:hint="?"
+                    android:imeOptions="actionDone"
+                    android:inputType="number"
+                    android:maxLength="5"
+                    android:textSize="20sp" />
+            </LinearLayout>
+
+            <!-- Mode pièce : sous-pièces restantes (facultatif) -->
+            <LinearLayout
+                android:id="@+id/zoneSousPieces"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Sous-pièces restantes\n(facultatif) :"
+                    android:textSize="17sp" />
+
+                <EditText
+                    android:id="@+id/sousPieces"
+                    android:layout_width="100dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:imeOptions="actionDone"
+                    android:inputType="number"
+                    android:maxLength="5"
+                    android:textSize="20sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/equivalent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textColor="#2E7D32"
+                android:textSize="19sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Navigation -->

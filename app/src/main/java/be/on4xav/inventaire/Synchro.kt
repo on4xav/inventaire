@@ -50,6 +50,9 @@ class Synchro(
                             .put("quantite", it.quantite)
                             .put("source", it.source)
                             .put("emplacement", it.emplacement)
+                            .put("unite", it.unite)
+                            .put("par_carton", it.parCarton)
+                            .put("sous_pieces", it.sousPieces ?: JSONObject.NULL)
                     )
                 }
                 val corps = JSONObject().put("appareil", appareil()).put("saisies", saisies).toString()

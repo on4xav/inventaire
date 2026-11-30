@@ -29,6 +29,8 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +50,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.text.HtmlCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.exifinterface.media.ExifInterface
 import be.on4xav.inventaire.databinding.ActivityMainBinding
 import com.google.android.material.button.MaterialButton
@@ -108,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var dernierEmplacement = ""
     private var modeTexteArticle = false
     private var modeTexteEmplacement = false
+    private var uniteCourante = Entree.PIECE
 
     // Etat partagé avec le fil d'analyse caméra
     @Volatile private var modeTexte = false
@@ -136,6 +140,7 @@ class MainActivity : AppCompatActivity() {
         dernierEmplacement = prefs.getString(CLE_DERNIER_EMPL, "").orEmpty()
         modeTexteArticle = prefs.getBoolean(CLE_MODE_ARTICLE, false)
         modeTexteEmplacement = prefs.getBoolean(CLE_MODE_EMPL, true) // emplacement : texte par défaut
+        uniteCourante = if (prefs.getString(CLE_UNITE, Entree.PIECE) == Entree.CARTON) Entree.CARTON else Entree.PIECE
 
         adaptateur = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
         b.liste.adapter = adaptateur
@@ -169,6 +174,20 @@ class MainActivity : AppCompatActivity() {
         b.btnPlus.setOnClickListener { changerQuantite(+1) }
         b.quantite.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
+        }
+        b.parCarton.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
+        }
+        b.sousPieces.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
+        }
+        b.quantite.doAfterTextChanged { majEquivalent() }
+        b.parCarton.doAfterTextChanged { majEquivalent() }
+        b.groupeUnite.addOnButtonCheckedListener { _, id, coche ->
+            if (!coche) return@addOnButtonCheckedListener
+            uniteCourante = if (id == b.btnUniteCarton.id) Entree.CARTON else Entree.PIECE
+            prefs.edit().putString(CLE_UNITE, uniteCourante).apply()
+            majUnite()
         }
         b.btnRetour.setOnClickListener { if (etape > 1) allerEtape(etape - 1) }
         b.btnSuivant.setOnClickListener { suivant() }
@@ -225,6 +244,10 @@ class MainActivity : AppCompatActivity() {
             3 -> {
                 b.titreEtape.text = "③ Quantité"
                 b.quantite.setText("1")
+                b.parCarton.setText(store.parCarton(refCourante)?.toString() ?: "")
+                b.sousPieces.setText("")
+                b.groupeUnite.check(if (uniteCourante == Entree.CARTON) b.btnUniteCarton.id else b.btnUnitePiece.id)
+                majUnite()
                 majRecap()
             }
         }
@@ -304,16 +327,30 @@ class MainActivity : AppCompatActivity() {
         pave(b.etape3, 3, "Quantité", "")
     }
 
+    private fun majUnite() {
+        val carton = uniteCourante == Entree.CARTON
+        b.zoneParCarton.visibility = if (carton) View.VISIBLE else View.GONE
+        b.zoneSousPieces.visibility = if (carton) View.GONE else View.VISIBLE
+        majEquivalent()
+    }
+
+    private fun majEquivalent() {
+        if (uniteCourante != Entree.CARTON) { b.equivalent.text = ""; return }
+        val q = b.quantite.text?.toString()?.toIntOrNull() ?: 0
+        val pc = b.parCarton.text?.toString()?.toIntOrNull() ?: 0
+        b.equivalent.text = if (pc > 0) "= ${q * pc} pièces" else "Combien de pièces dans un carton ?"
+        b.equivalent.setTextColor(Color.parseColor(if (pc > 0) "#2E7D32" else "#E07A1F"))
+    }
+
     private fun majRecap() {
-        val dejaTotal = entrees.filter { it.reference == refCourante }.sumOf { it.quantite }
-        val dejaIci = entrees.filter { it.reference == refCourante && it.emplacement == emplCourant }.sumOf { it.quantite }
+        val tout = entrees.filter { it.reference == refCourante }
+        val ici = tout.filter { it.emplacement == emplCourant }
         val sb = StringBuilder()
         sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b><br>")
         sb.append("Article : <b>${html(refCourante)}</b>")
-        if (dejaTotal > 0) {
-            sb.append("<br><font color='#E07A1F'>Déjà compté : $dejaTotal")
-            if (dejaIci in 1 until dejaTotal) sb.append(" (dont $dejaIci ici)")
-            else if (dejaIci == dejaTotal) sb.append(" (ici)")
+        if (tout.isNotEmpty()) {
+            sb.append("<br><font color='#E07A1F'>Déjà compté : ${resumePieces(tout)}")
+            if (ici.isNotEmpty() && ici.size < tout.size) sb.append("<br>dont ici : ${resumePieces(ici)}")
             sb.append("</font>")
         }
         b.recap.text = HtmlCompat.fromHtml(sb.toString(), HtmlCompat.FROM_HTML_MODE_LEGACY)
@@ -512,15 +549,31 @@ class MainActivity : AppCompatActivity() {
         val q = b.quantite.text?.toString()?.toIntOrNull()
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
         if (refCourante.isEmpty()) { allerEtape(2); return }
+        val carton = uniteCourante == Entree.CARTON
+        var pc = 0
+        if (carton) {
+            pc = b.parCarton.text?.toString()?.toIntOrNull() ?: 0
+            if (pc <= 0) {
+                Toast.makeText(this, "Indiquez combien de pièces contient un carton", Toast.LENGTH_LONG).show()
+                b.parCarton.requestFocus()
+                getSystemService(InputMethodManager::class.java)?.showSoftInput(b.parCarton, InputMethodManager.SHOW_IMPLICIT)
+                return
+            }
+            store.memoriserParCarton(refCourante, pc) // retenu pour les prochaines fois
+        }
+        val sp = if (carton) null else b.sousPieces.text?.toString()?.toIntOrNull()
 
-        val nouvelle = Entree(InventaireStore.maintenant(), refCourante, q, sourceRef, emplacement = emplCourant)
+        val nouvelle = Entree(
+            InventaireStore.maintenant(), refCourante, q, sourceRef,
+            emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp
+        )
         store.ajouter(nouvelle)
         store.attacherPhotoEnAttente(nouvelle.id)
         if (emplCourant.isNotEmpty()) {
             dernierEmplacement = emplCourant
             prefs.edit().putString(CLE_DERNIER_EMPL, emplCourant).apply()
         }
-        Toast.makeText(this, "✔ ${nouvelle.reference} ×$q enregistré", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "✔ ${nouvelle.reference} : ${nouvelle.libelleQuantite()}", Toast.LENGTH_SHORT).show()
 
         // On reste dans le même emplacement : article suivant
         refCourante = ""
@@ -586,12 +639,39 @@ class MainActivity : AppCompatActivity() {
             addView(champQte, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(bouton("+", +1), LinearLayout.LayoutParams((64 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
         }
+        val rbCarton = RadioButton(this).apply { text = "📦 Carton"; id = View.generateViewId(); textSize = 17f }
+        val rbPiece = RadioButton(this).apply { text = "Pièce"; id = View.generateViewId(); textSize = 17f }
+        val groupe = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            addView(rbCarton); addView(rbPiece)
+            check(if (e.estCarton) rbCarton.id else rbPiece.id)
+        }
+        val champParCarton = EditText(this).apply {
+            hint = "Pièces par carton"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(if (e.estCarton) e.parCarton.toString() else store.parCarton(e.reference)?.toString() ?: "")
+        }
+        val champSousPieces = EditText(this).apply {
+            hint = "Sous-pièces restantes (facultatif)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(e.sousPieces?.toString() ?: "")
+        }
+        fun majChamps() {
+            val c = groupe.checkedRadioButtonId == rbCarton.id
+            champParCarton.visibility = if (c) View.VISIBLE else View.GONE
+            champSousPieces.visibility = if (c) View.GONE else View.VISIBLE
+        }
+        groupe.setOnCheckedChangeListener { _, _ -> majChamps() }
+        majChamps()
         val boite = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(marge, marge / 2, marge, 0)
             addView(champRef)
             addView(champEmpl)
+            addView(groupe)
             addView(ligneQte)
+            addView(champParCarton)
+            addView(champSousPieces)
         }
         val fichierPhoto = store.photo(e.id)
         if (fichierPhoto.exists()) {
@@ -617,12 +697,20 @@ class MainActivity : AppCompatActivity() {
                 val ref = champRef.text.toString().trim()
                 val empl = champEmpl.text.toString().trim()
                 val q = champQte.text.toString().toIntOrNull()
-                if (ref.isEmpty() || q == null) {
-                    Toast.makeText(this, "Référence ou quantité invalide", Toast.LENGTH_SHORT).show()
+                val carton = groupe.checkedRadioButtonId == rbCarton.id
+                val pc = if (carton) champParCarton.text.toString().toIntOrNull() ?: 0 else 0
+                if (ref.isEmpty() || q == null || (carton && pc <= 0)) {
+                    Toast.makeText(this, "Référence, quantité ou pièces par carton invalide", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                if (ref != e.reference || empl != e.emplacement || q != e.quantite) {
-                    store.modifier(e.id, ref, empl, q)
+                if (carton) store.memoriserParCarton(ref, pc)
+                val corrigee = e.copy(
+                    reference = ref, emplacement = empl, quantite = q,
+                    unite = if (carton) Entree.CARTON else Entree.PIECE, parCarton = pc,
+                    sousPieces = if (carton) null else champSousPieces.text.toString().toIntOrNull()
+                )
+                if (corrigee != e) {
+                    store.modifier(corrigee)
                     rafraichirListe()
                     lancerSynchro()
                 }
@@ -644,7 +732,7 @@ class MainActivity : AppCompatActivity() {
         val e = entrees[index]
         AlertDialog.Builder(this)
             .setTitle("Supprimer cette saisie ?")
-            .setMessage("${e.reference}  ×${e.quantite}" + (if (e.emplacement.isNotEmpty()) "  @ ${e.emplacement}" else "") + "\n${e.date}")
+            .setMessage("${e.reference} : ${e.libelleQuantite()}" + (if (e.emplacement.isNotEmpty()) "  @ ${e.emplacement}" else "") + "\n${e.date}")
             .setPositiveButton("Supprimer") { _, _ ->
                 store.supprimer(e.id)
                 rafraichirListe()
@@ -660,7 +748,7 @@ class MainActivity : AppCompatActivity() {
         adaptateur.addAll(entrees.asReversed().map {
             it.reference +
                 (if (it.emplacement.isNotEmpty()) "  @ ${it.emplacement}" else "") +
-                "   ×${it.quantite}   (${it.date.takeLast(8)})" +
+                "   ${it.libelleQuantite()}   (${it.date.takeLast(8)})" +
                 (if (store.aPhoto(it.id)) "  📷" else "")
         })
         adaptateur.notifyDataSetChanged()
@@ -675,7 +763,7 @@ class MainActivity : AppCompatActivity() {
             etatSynchro.isNotEmpty() && etatSynchro != "OK" -> "Raspberry : ⚠ $nonEnvoyees en attente ($etatSynchro)"
             else -> "Raspberry : $nonEnvoyees en attente d'envoi…"
         }
-        val resume = "${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs"
+        val resume = "${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.pieces() }} pcs"
         b.compteur.text = "v$version — $resume — $ligneSynchro"
         b.compteurListe.text = "$resume\n$ligneSynchro"
         b.btnListe.text = "Liste (${entrees.size})"
@@ -821,5 +909,6 @@ class MainActivity : AppCompatActivity() {
         private const val CLE_DERNIER_EMPL = "dernier_emplacement"
         private const val CLE_MODE_ARTICLE = "mode_texte_article"
         private const val CLE_MODE_EMPL = "mode_texte_emplacement_v2"
+        private const val CLE_UNITE = "unite"
     }
 }

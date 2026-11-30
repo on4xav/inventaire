@@ -16,8 +16,37 @@ data class Entree(
     val source: String,                       // "code", "texte" ou "manuel"
     val id: String = UUID.randomUUID().toString(),
     val envoye: Boolean = false,              // déjà reçu par le Raspberry ?
-    val emplacement: String = ""              // rayon, étagère… (vide = non précisé)
-)
+    val emplacement: String = "",             // rayon, étagère… (vide = non précisé)
+    val unite: String = PIECE,                // "carton" ou "piece"
+    val parCarton: Int = 0,                   // pièces par carton (mode carton)
+    val sousPieces: Int? = null               // mode pièce : sous-pièces restantes (facultatif)
+) {
+    val estCarton get() = unite == CARTON
+    /** Quantité convertie en pièces. */
+    fun pieces(): Int = if (estCarton) quantite * parCarton else quantite
+
+    /** Texte court pour l'affichage : « 3 cartons (60 pcs) », « 7 pcs + 4 s-p ». */
+    fun libelleQuantite(): String =
+        if (estCarton) "$quantite carton${if (quantite > 1) "s" else ""} (${pieces()} pcs)"
+        else "$quantite pc${if (quantite > 1) "s" else ""}" + (sousPieces?.let { " + $it s-p" } ?: "")
+
+    companion object {
+        const val CARTON = "carton"
+        const val PIECE = "piece"
+    }
+}
+
+/** Résumé « 2 cartons + 5 pièces = 45 pièces » pour un groupe de saisies. */
+fun resumePieces(liste: List<Entree>): String {
+    val cartons = liste.filter { it.estCarton }.sumOf { it.quantite }
+    val vrac = liste.filter { !it.estCarton }.sumOf { it.quantite }
+    val total = liste.sumOf { it.pieces() }
+    return when {
+        cartons > 0 && vrac > 0 -> "$cartons carton(s) + $vrac pièce(s) = $total pièces"
+        cartons > 0 -> "$cartons carton(s) = $total pièces"
+        else -> "$total pièce(s)"
+    }
+}
 
 /**
  * Stockage de l'inventaire en cours dans un CSV (séparateur ';' pour Excel en français).
@@ -28,6 +57,26 @@ class InventaireStore(private val dossier: File) {
 
     private val fichier = File(dossier, "inventaire.csv")
     private val fichierSuppressions = File(dossier, "suppressions.txt")
+    /** Pièces par carton, mémorisées par référence (gardé d'un inventaire à l'autre). */
+    private val fichierConditionnements = File(dossier, "conditionnements.csv")
+
+    @Synchronized
+    fun conditionnements(): MutableMap<String, Int> {
+        if (!fichierConditionnements.exists()) return mutableMapOf()
+        return fichierConditionnements.readLines(Charsets.UTF_8)
+            .mapNotNull { l -> decouper(l).takeIf { it.size >= 2 }?.let { c -> c[1].toIntOrNull()?.let { c[0] to it } } }
+            .toMap().toMutableMap()
+    }
+
+    fun parCarton(reference: String): Int? = conditionnements()[reference]
+
+    @Synchronized
+    fun memoriserParCarton(reference: String, n: Int) {
+        val m = conditionnements()
+        if (m[reference] == n) return
+        m[reference] = n
+        fichierConditionnements.writeText(m.entries.joinToString("") { "${champ(it.key)};${it.value}\n" }, Charsets.UTF_8)
+    }
     val dossierPhotos = File(dossier, "photos").apply { mkdirs() }
     /** Photo prise avant de valider la saisie en cours. */
     val photoEnAttente = File(dossierPhotos, "attente.jpg")
@@ -59,7 +108,7 @@ class InventaireStore(private val dossier: File) {
 
     @Synchronized
     fun marquerPhotoEnvoyee(id: String) { repereEnvoi(id).createNewFile() }
-    private val entete = "date;reference;quantite;source;id;envoye;emplacement"
+    private val entete = "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces"
 
     @Synchronized
     fun lire(): MutableList<Entree> {
@@ -89,11 +138,8 @@ class InventaireStore(private val dossier: File) {
 
     /** Corrige une saisie ; elle sera renvoyée au Raspberry avec les nouvelles valeurs. */
     @Synchronized
-    fun modifier(id: String, reference: String, emplacement: String, quantite: Int) {
-        ecrireTout(lire().map {
-            if (it.id == id) it.copy(reference = reference, emplacement = emplacement, quantite = quantite, envoye = false)
-            else it
-        })
+    fun modifier(e: Entree) {
+        ecrireTout(lire().map { if (it.id == e.id) e.copy(envoye = false) else it })
     }
 
     @Synchronized
@@ -146,9 +192,14 @@ class InventaireStore(private val dossier: File) {
 
         val detail = File(dossierExport, "inventaire_detail_$h.csv")
         detail.writeText(
-            bom + "date;reference;emplacement;quantite;source;photo\n" +
+            bom + "date;emplacement;reference;unite;quantite;pieces_par_carton;total_pieces;sous_pieces;source;photo\n" +
                 liste.joinToString("") {
-                    listOf(it.date, it.reference, it.emplacement, it.quantite.toString(), it.source, if (aPhoto(it.id)) nomPhoto(it) else "")
+                    listOf(
+                        it.date, it.emplacement, it.reference, if (it.estCarton) "carton" else "pièce",
+                        it.quantite.toString(), if (it.estCarton) it.parCarton.toString() else "",
+                        it.pieces().toString(), it.sousPieces?.toString() ?: "", it.source,
+                        if (aPhoto(it.id)) nomPhoto(it) else ""
+                    )
                         .joinToString(";") { c -> champ(c) } + "\n"
                 },
             Charsets.UTF_8
@@ -157,15 +208,21 @@ class InventaireStore(private val dossier: File) {
         val totaux = File(dossierExport, "inventaire_totaux_$h.csv")
         val lignes = liste.groupBy { it.reference }
             .toSortedMap()
-            .map { (ref, saisies) -> "${champ(ref)};${saisies.sumOf { it.quantite }};${saisies.size}" }
-        totaux.writeText(bom + "reference;quantite_totale;nb_saisies\n" + lignes.joinToString("") { it + "\n" }, Charsets.UTF_8)
+            .map { (ref, s) -> "${champ(ref)};${colonnesQuantite(s)};${s.size}" }
+        totaux.writeText(
+            bom + "reference;cartons;pieces_vrac;total_pieces;nb_saisies\n" + lignes.joinToString("") { it + "\n" },
+            Charsets.UTF_8
+        )
 
         val parEmplacement = File(dossierExport, "inventaire_emplacements_$h.csv")
         val lignesEmpl = liste.groupBy { Pair(it.emplacement, it.reference) }
             .toList()
             .sortedWith(compareBy({ it.first.first }, { it.first.second }))
-            .map { (cle, saisies) -> "${champ(cle.first)};${champ(cle.second)};${saisies.sumOf { it.quantite }}" }
-        parEmplacement.writeText(bom + "emplacement;reference;quantite\n" + lignesEmpl.joinToString("") { it + "\n" }, Charsets.UTF_8)
+            .map { (cle, s) -> "${champ(cle.first)};${champ(cle.second)};${colonnesQuantite(s)}" }
+        parEmplacement.writeText(
+            bom + "emplacement;reference;cartons;pieces_vrac;total_pieces\n" + lignesEmpl.joinToString("") { it + "\n" },
+            Charsets.UTF_8
+        )
 
         val fichiers = mutableListOf(totaux, parEmplacement, detail)
         val avecPhoto = liste.filter { aPhoto(it.id) }
@@ -182,6 +239,9 @@ class InventaireStore(private val dossier: File) {
         return fichiers
     }
 
+    private fun colonnesQuantite(s: List<Entree>) =
+        "${s.filter { it.estCarton }.sumOf { it.quantite }};${s.filter { !it.estCarton }.sumOf { it.quantite }};${s.sumOf { it.pieces() }}"
+
     /** Nom lisible de la photo dans les exports : REFERENCE_xxxxxxxx.jpg */
     fun nomPhoto(e: Entree): String {
         val ref = e.reference.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
@@ -189,7 +249,10 @@ class InventaireStore(private val dossier: File) {
     }
 
     private fun versLigne(e: Entree) =
-        listOf(e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement)
+        listOf(
+            e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement,
+            e.unite, e.parCarton.toString(), e.sousPieces?.toString() ?: ""
+        )
             .joinToString(";") { champ(it) }
 
     private fun champ(s: String): String {
@@ -206,8 +269,12 @@ class InventaireStore(private val dossier: File) {
         val id = c.getOrNull(4)?.trim().orEmpty()
         val envoye = c.getOrNull(5)?.trim() == "1"
         val emplacement = c.getOrNull(6).orEmpty()
-        return if (id.isEmpty()) Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement), true)
-        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement), false)
+        val unite = if (c.getOrNull(7)?.trim() == Entree.CARTON) Entree.CARTON else Entree.PIECE
+        val parCarton = c.getOrNull(8)?.trim()?.toIntOrNull() ?: 0
+        val sousPieces = c.getOrNull(9)?.trim()?.toIntOrNull()
+        return if (id.isEmpty())
+            Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement, unite = unite, parCarton = parCarton, sousPieces = sousPieces), true)
+        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces), false)
     }
 
     private fun decouper(l: String): List<String> {

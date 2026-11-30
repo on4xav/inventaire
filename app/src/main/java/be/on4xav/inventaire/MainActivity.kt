@@ -66,6 +66,7 @@ import java.util.concurrent.Executors
  * Inventaire en 3 étapes :
  *   1. scanner l'emplacement  →  2. scanner l'article  →  3. quantité (+ photo)
  * Après validation, on reste dans le même emplacement pour l'article suivant.
+ * Tout se fait au clavier ; la caméra ne s'ouvre qu'à la demande (📷 Scanner, 📷 Photo).
  * La liste des saisies, l'export et les réglages sont sur une page séparée (bouton « Liste »).
  */
 class MainActivity : AppCompatActivity() {
@@ -119,10 +120,14 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var demandeLecture = false   // mode texte : lire la prochaine image
     @Volatile private var ignorerAvant = 0L        // petit délai après un changement d'étape
     @Volatile private var listeOuverte = false
+    @Volatile private var cameraOuverte = false
+    @Volatile private var cameraPourPhoto = false
+    private var photoDemandee = false             // mémorisé pendant la demande d'autorisation
+    private var photoPossible = true
 
     private val demandePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-            if (ok) demarrerCamera()
+            if (ok) ouvrirCamera(photoDemandee)
             else Toast.makeText(this, "La caméra est nécessaire pour scanner", Toast.LENGTH_LONG).show()
         }
 
@@ -160,8 +165,11 @@ class MainActivity : AppCompatActivity() {
             lampeAllumee = !lampeAllumee
             camera?.cameraControl?.enableTorch(lampeAllumee)
         }
-        b.btnPhoto.setOnClickListener { prendrePhoto() }
-        b.preview.setOnClickListener { if (etape < 3) declencherLecture() }
+        b.btnPhoto.setOnClickListener { ouvrirCamera(photo = true) }
+        b.btnCapture.setOnClickListener { prendrePhoto() }
+        b.btnScanner.setOnClickListener { ouvrirCamera(photo = false) }
+        b.btnFermerCamera.setOnClickListener { fermerCamera() }
+        b.preview.setOnClickListener { if (cameraPourPhoto) prendrePhoto() else declencherLecture() }
 
         b.champ.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_DONE) { suivant(); true } else false
@@ -212,6 +220,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    cameraOuverte -> fermerCamera()
                     listeOuverte -> afficherListe(false)
                     etape > 1 -> allerEtape(etape - 1)
                     else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
@@ -221,14 +230,12 @@ class MainActivity : AppCompatActivity() {
 
         rafraichirListe()
         allerEtape(1)
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-            demarrerCamera()
-        else demandePermission.launch(Manifest.permission.CAMERA)
     }
 
     // ---------- Etapes ----------
 
     private fun allerEtape(n: Int) {
+        if (cameraOuverte) fermerCamera(redonnerFocus = false)
         etape = n
         demandeLecture = false
         ignorerAvant = SystemClock.elapsedRealtime() + 900 // évite de relire le code de l'étape précédente
@@ -264,10 +271,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (n < 3) b.groupeMode.check(if (modeTexte) b.btnModeTexte.id else b.btnModeCode.id)
-        enPause = (n == 3)
+        enPause = false
 
         val scan = if (n < 3) View.VISIBLE else View.GONE
-        b.groupeMode.visibility = scan
         b.zoneChamp.visibility = scan
         b.zoneQuantite.visibility = if (n == 3) View.VISIBLE else View.GONE
         b.btnMemeEmplacement.visibility =
@@ -279,17 +285,18 @@ class MainActivity : AppCompatActivity() {
 
         majEtapes()
         majStatut()
+        focusEtape()
+    }
 
-        if (n == 3) {
-            b.quantite.requestFocus()
-            b.quantite.selectAll()
-            b.quantite.postDelayed({
-                getSystemService(InputMethodManager::class.java)?.showSoftInput(b.quantite, InputMethodManager.SHOW_IMPLICIT)
-            }, 150)
-        } else {
-            b.champ.clearFocus()
-            cacherClavier()
-        }
+    /** Place le curseur dans le bon champ et ouvre le clavier. */
+    private fun focusEtape() {
+        val champ: EditText = if (etape == 3) b.quantite else b.champ
+        champ.requestFocus()
+        champ.selectAll()
+        champ.postDelayed({
+            if (!cameraOuverte && !listeOuverte)
+                getSystemService(InputMethodManager::class.java)?.showSoftInput(champ, InputMethodManager.SHOW_IMPLICIT)
+        }, 150)
     }
 
     private fun suivant() {
@@ -315,6 +322,7 @@ class MainActivity : AppCompatActivity() {
     /** Une valeur vient d'être lue par la caméra (code-barres ou texte). */
     private fun valeurLue(valeur: String, source: String) {
         signaler()
+        fermerCamera(redonnerFocus = false)
         when (etape) {
             1 -> { emplCourant = valeur; allerEtape(2) }
             2 -> { refCourante = valeur; sourceRef = source; allerEtape(3) }
@@ -382,12 +390,53 @@ class MainActivity : AppCompatActivity() {
 
     private fun html(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    // ---------- Caméra ----------
+    // ---------- Caméra (à la demande) ----------
+
+    private var fournisseurCamera: ProcessCameraProvider? = null
+
+    private fun ouvrirCamera(photo: Boolean) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            photoDemandee = photo
+            demandePermission.launch(Manifest.permission.CAMERA)
+            return
+        }
+        cacherClavier()
+        cameraPourPhoto = photo
+        cameraOuverte = true
+        enPause = false
+        demandeLecture = false
+        ignorerAvant = SystemClock.elapsedRealtime() + 500
+        b.zoneCamera.visibility = View.VISIBLE
+        b.zoneFormulaire.visibility = View.GONE
+        b.zoneNavigation.visibility = View.GONE
+        b.groupeMode.visibility = if (photo) View.GONE else View.VISIBLE
+        if (!photo) b.groupeMode.check(if (modeTexte) b.btnModeTexte.id else b.btnModeCode.id)
+        majStatut()
+        demarrerCamera()
+    }
+
+    private fun fermerCamera(redonnerFocus: Boolean = true) {
+        cameraOuverte = false
+        demandeLecture = false
+        photoPourId = null
+        fournisseurCamera?.unbindAll()
+        camera = null
+        capture = null
+        lampeAllumee = false
+        b.zoneCamera.visibility = View.GONE
+        b.groupeMode.visibility = View.GONE
+        b.zoneFormulaire.visibility = View.VISIBLE
+        b.zoneNavigation.visibility = View.VISIBLE
+        majStatut()
+        if (redonnerFocus && !listeOuverte) focusEtape()
+    }
 
     private fun demarrerCamera() {
         val futur = ProcessCameraProvider.getInstance(this)
         futur.addListener({
+            if (!cameraOuverte) return@addListener
             val fournisseur = futur.get()
+            fournisseurCamera = fournisseur
             val apercu = Preview.Builder().build().also { it.setSurfaceProvider(b.preview.surfaceProvider) }
             val analyse = ImageAnalysis.Builder()
                 .setResolutionSelector(
@@ -417,7 +466,11 @@ class MainActivity : AppCompatActivity() {
                     fournisseur.unbindAll()
                     camera = fournisseur.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, apercu, analyse)
                     capture = null
-                    b.btnPhoto.visibility = View.GONE
+                    photoPossible = false
+                    if (cameraPourPhoto) {
+                        Toast.makeText(this, "Photo impossible sur ce téléphone", Toast.LENGTH_LONG).show()
+                        fermerCamera()
+                    }
                 } catch (e2: Exception) {
                     Toast.makeText(this, "Erreur caméra : ${e2.message}", Toast.LENGTH_LONG).show()
                 }
@@ -429,7 +482,8 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.OptIn(ExperimentalGetImage::class)
     private fun analyser(proxy: ImageProxy) {
         val media = proxy.image
-        if (media == null || enPause || listeOuverte || SystemClock.elapsedRealtime() < ignorerAvant ||
+        if (media == null || !cameraOuverte || cameraPourPhoto || enPause || listeOuverte ||
+            SystemClock.elapsedRealtime() < ignorerAvant ||
             (modeTexte && !demandeLecture)
         ) {
             proxy.close(); return
@@ -469,7 +523,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun declencherLecture() {
-        if (etape == 3) return
+        if (!cameraOuverte || cameraPourPhoto) return
         if (modeTexte) {
             b.statut.text = "Lecture du texte…"
             ignorerAvant = 0
@@ -480,11 +534,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Touches volume : gâchette aux étapes 1-2, quantité + / − à l'étape 3 (pratique avec des gants). */
+    /**
+     * Touches volume (pratique avec des gants) :
+     * caméra ouverte = lire / photographier ; étape 3 = quantité + / − ; étapes 1-2 = ouvrir le scanner.
+     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (!listeOuverte && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
-            if (etape == 3) changerQuantite(if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) +1 else -1)
-            else declencherLecture()
+            when {
+                cameraOuverte && cameraPourPhoto -> prendrePhoto()
+                cameraOuverte -> declencherLecture()
+                etape == 3 -> changerQuantite(if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) +1 else -1)
+                else -> ouvrirCamera(photo = false)
+            }
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -523,14 +584,15 @@ class MainActivity : AppCompatActivity() {
                     photoEnCours = false
                     dest.delete(); tmp.renameTo(dest)
                     signaler()
+                    fermerCamera(redonnerFocus = idCible == null)
                     if (idCible != null) {
                         store.photoModifiee(idCible)
-                        photoPourId = null
                         Toast.makeText(this@MainActivity, "Photo ajoutée à la saisie", Toast.LENGTH_SHORT).show()
-                        rafraichirListe()
                         lancerSynchro()
+                        afficherListe(true)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Photo prise ✓", Toast.LENGTH_SHORT).show()
                     }
-                    majStatut()
                 }
                 override fun onError(e: ImageCaptureException) {
                     photoEnCours = false
@@ -610,14 +672,15 @@ class MainActivity : AppCompatActivity() {
     // ---------- Page liste ----------
 
     private fun afficherListe(ouvrir: Boolean) {
+        if (ouvrir && cameraOuverte) fermerCamera(redonnerFocus = false)
         listeOuverte = ouvrir
         cacherClavier()
         b.pageListe.visibility = if (ouvrir) View.VISIBLE else View.GONE
         b.pageScan.visibility = if (ouvrir) View.GONE else View.VISIBLE
         if (ouvrir) rafraichirListe()
         else {
-            ignorerAvant = SystemClock.elapsedRealtime() + 900
             majStatut()
+            focusEtape()
         }
     }
 
@@ -717,7 +780,7 @@ class MainActivity : AppCompatActivity() {
         }
         val btnPhotoSaisie = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = if (fichierPhoto.exists()) "📷 Remplacer la photo" else "📷 Ajouter une photo"
-            visibility = if (capture != null) View.VISIBLE else View.GONE
+            visibility = if (photoPossible) View.VISIBLE else View.GONE
         }
         boite.addView(btnPhotoSaisie)
 
@@ -755,8 +818,9 @@ class MainActivity : AppCompatActivity() {
             .create()
         btnPhotoSaisie.setOnClickListener {
             dialogue.dismiss()
-            photoPourId = e.id
             afficherListe(false)
+            photoPourId = e.id
+            ouvrirCamera(photo = true)
         }
         dialogue.show()
     }
@@ -905,15 +969,17 @@ class MainActivity : AppCompatActivity() {
     // ---------- Divers ----------
 
     private fun majStatut() {
-        val scan = etape < 3
+        val scan = cameraOuverte && !cameraPourPhoto
         b.btnLire.visibility = if (scan && modeTexte) View.VISIBLE else View.GONE
         b.viseur.visibility = if (scan && !modeTexte) View.VISIBLE else View.GONE
-        b.btnPhoto.text = if (store.photoEnAttente.exists()) "📷 ✓" else "📷 Photo"
+        b.btnCapture.visibility = if (cameraOuverte && cameraPourPhoto) View.VISIBLE else View.GONE
+        b.btnPhoto.visibility = if (photoPossible) View.VISIBLE else View.GONE
+        b.btnPhoto.text = if (store.photoEnAttente.exists()) "📷 Photo prise ✓ (refaire)" else "📷 Ajouter une photo"
         b.statut.text = when {
-            photoPourId != null -> "Visez le produit puis 📷 Photo (pour la saisie choisie)"
-            etape == 3 -> "Tapez la quantité (touches volume : + / −)"
+            cameraPourPhoto && photoPourId != null -> "Cadrez le produit (photo pour la saisie choisie)"
+            cameraPourPhoto -> "Cadrez le produit"
             etape == 1 && modeTexte -> "Cadrez l'étiquette d'emplacement puis LIRE"
-            etape == 1 -> "Visez l'étiquette de l'emplacement\n(ou tapez-la, ou Suivant si aucune)"
+            etape == 1 -> "Visez le code-barres de l'emplacement"
             modeTexte -> "Cadrez la référence de l'article puis LIRE"
             else -> "Visez le code-barres de l'article"
         }

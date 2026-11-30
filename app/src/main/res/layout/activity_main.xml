@@ -82,11 +82,13 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Caméra -->
+        <!-- Caméra : ouverte seulement à la demande (scan ou photo) -->
         <FrameLayout
+            android:id="@+id/zoneCamera"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_weight="1"
+            android:visibility="gone">
 
             <androidx.camera.view.PreviewView
                 android:id="@+id/preview"
@@ -103,42 +105,73 @@
                 android:background="#C0FF3B30" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnPhoto"
+                android:id="@+id/btnLampe"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|start"
                 android:layout_margin="6dp"
-                android:text="📷 Photo" />
+                android:text="Lampe"
+                android:textSize="16sp" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnLampe"
+                android:id="@+id/btnFermerCamera"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|end"
                 android:layout_margin="6dp"
-                android:text="Lampe" />
+                android:text="✕ Fermer"
+                android:textSize="16sp" />
 
             <TextView
                 android:id="@+id/statut"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|center_horizontal"
-                android:layout_margin="8dp"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginBottom="96dp"
                 android:background="#AA000000"
                 android:gravity="center"
                 android:padding="6dp"
                 android:textColor="#FFFFFF"
                 android:textSize="18sp" />
+
+            <!-- Texte imprimé : lire l'image -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnLire"
+                android:layout_width="wrap_content"
+                android:layout_height="72dp"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="12dp"
+                android:paddingStart="32dp"
+                android:paddingEnd="32dp"
+                android:text="LIRE"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <!-- Mode photo : déclencheur -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCapture"
+                android:layout_width="wrap_content"
+                android:layout_height="72dp"
+                android:layout_gravity="bottom|center_horizontal"
+                android:layout_marginBottom="12dp"
+                android:paddingStart="32dp"
+                android:paddingEnd="32dp"
+                android:text="📷 Prendre la photo"
+                android:textSize="20sp"
+                android:textStyle="bold" />
         </FrameLayout>
 
-        <!-- Etapes 1 et 2 : mode de lecture + champ -->
+        <!-- Scan : code-barres ou texte imprimé (visible caméra ouverte) -->
         <com.google.android.material.button.MaterialButtonToggleGroup
             android:id="@+id/groupeMode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
+            android:visibility="gone"
             app:checkedButton="@+id/btnModeCode"
             app:selectionRequired="true"
             app:singleSelection="true">
@@ -147,21 +180,35 @@
                 android:id="@+id/btnModeCode"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="58dp"
                 android:layout_weight="1"
                 android:text="Code-barres"
-                android:textSize="16sp" />
+                android:textSize="17sp" />
 
             <Button
                 android:id="@+id/btnModeTexte"
                 style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="58dp"
                 android:layout_weight="1"
                 android:text="Texte imprimé"
-                android:textSize="16sp" />
+                android:textSize="17sp" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
 
+        <!-- Formulaire (caméra fermée) -->
+        <ScrollView
+            android:id="@+id/zoneFormulaire"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <!-- Etapes 1 et 2 : champ à remplir au clavier, ou 📷 Scanner -->
         <LinearLayout
             android:id="@+id/zoneChamp"
             android:layout_width="match_parent"
@@ -186,11 +233,12 @@
             </com.google.android.material.textfield.TextInputLayout>
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnLire"
+                android:id="@+id/btnScanner"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="64dp"
                 android:layout_marginStart="6dp"
-                android:text="Lire" />
+                android:text="📷 Scanner"
+                android:textSize="17sp" />
         </LinearLayout>
 
         <!-- Etape 2 : reprendre l'emplacement précédent -->
@@ -392,10 +440,22 @@
                 android:textColor="#2E7D32"
                 android:textSize="19sp"
                 android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPhoto"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="match_parent"
+                android:layout_height="58dp"
+                android:layout_marginTop="4dp"
+                android:text="📷 Ajouter une photo"
+                android:textSize="17sp" />
         </LinearLayout>
+        </LinearLayout>
+        </ScrollView>
 
         <!-- Navigation -->
         <LinearLayout
+            android:id="@+id/zoneNavigation"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"

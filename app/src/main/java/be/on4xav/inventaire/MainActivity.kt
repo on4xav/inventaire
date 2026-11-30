@@ -264,7 +264,8 @@ class MainActivity : AppCompatActivity() {
         adaptateur.addAll(entrees.asReversed().map { "${it.reference}   ×${it.quantite}   (${it.date.takeLast(8)})" })
         adaptateur.notifyDataSetChanged()
         val refs = entrees.map { it.reference }.distinct().size
-        b.compteur.text = "${entrees.size} saisies — $refs références — ${entrees.sumOf { it.quantite }} pièces"
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        b.compteur.text = "v$version — ${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs"
     }
 
     // ---------- Export ----------

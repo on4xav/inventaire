@@ -52,6 +52,7 @@ class Synchro(
                             .put("emplacement", it.emplacement)
                             .put("unite", it.unite)
                             .put("par_carton", it.parCarton)
+                            .put("cartons_par_gros", it.cartonsParGros)
                             .put("sous_pieces", it.sousPieces ?: JSONObject.NULL)
                     )
                 }

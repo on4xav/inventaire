@@ -225,22 +225,41 @@
                 app:singleSelection="true">
 
                 <Button
+                    android:id="@+id/btnUniteGros"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="64dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:text="Gros carton\n(de cartons)"
+                    android:textSize="15sp" />
+
+                <Button
                     android:id="@+id/btnUniteCarton"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="0dp"
-                    android:layout_height="58dp"
+                    android:layout_height="64dp"
                     android:layout_weight="1"
-                    android:text="📦 Carton"
-                    android:textSize="19sp" />
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:text="Carton\n(de pièces)"
+                    android:textSize="15sp" />
 
                 <Button
                     android:id="@+id/btnUnitePiece"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="0dp"
-                    android:layout_height="58dp"
+                    android:layout_height="64dp"
                     android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
                     android:text="Pièce"
-                    android:textSize="19sp" />
+                    android:textSize="17sp" />
             </com.google.android.material.button.MaterialButtonToggleGroup>
 
             <LinearLayout
@@ -285,7 +304,34 @@
                     android:textSize="24sp" />
             </LinearLayout>
 
-            <!-- Mode carton : pièces par carton (mémorisé par référence) -->
+            <!-- Mode gros carton : cartons par gros carton (mémorisé par référence) -->
+            <LinearLayout
+                android:id="@+id/zoneCartonsParGros"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Cartons par gros carton :"
+                    android:textSize="18sp" />
+
+                <EditText
+                    android:id="@+id/cartonsParGros"
+                    android:layout_width="100dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:hint="?"
+                    android:imeOptions="actionNext"
+                    android:inputType="number"
+                    android:maxLength="5"
+                    android:textSize="20sp" />
+            </LinearLayout>
+
+            <!-- Modes gros carton et carton : pièces par carton (mémorisé par référence) -->
             <LinearLayout
                 android:id="@+id/zoneParCarton"
                 android:layout_width="match_parent"

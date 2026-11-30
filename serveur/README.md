@@ -13,7 +13,16 @@ cd inventaire/serveur
 python3 serveur_inventaire.py        # test : Ctrl+C pour arrêter
 ```
 
-Depuis un PC du même réseau : `http://<ip-du-pi>:5000` (l'IP s'obtient avec `hostname -I`).
+Depuis un PC du même réseau : `http://<nom-du-pi>.local:5000`
+(le nom s'obtient avec `hostname`, par ex. `http://raspberrypi.local:5000`).
+
+### Annonce sur le réseau (l'appli trouve le Pi toute seule)
+
+```bash
+sudo cp inventaire-avahi.service /etc/avahi/services/inventaire.service
+```
+
+Avahi est installé d'office sur Raspberry Pi OS et prend le fichier en compte immédiatement.
 
 ### Démarrage automatique
 
@@ -36,10 +45,12 @@ La base `inventaire.db` n'est pas dans git : elle n'est jamais écrasée par une
 
 ## Sur le téléphone
 
-Bouton ⚙ de l'appli → adresse `http://<ip-du-pi>:5000` + un nom pour le téléphone.
+Rien à configurer : l'appli cherche le Pi sur le Wi-Fi et le retrouve même si son IP change.
+Le bouton ⚙ montre le Pi trouvé, permet de donner un nom au téléphone et, au besoin,
+de forcer une adresse à la main.
 La ligne sous le compteur indique « ✓ tout est envoyé » ou le nombre de saisies en attente.
 Toucher cette ligne force un envoi immédiat. Sans réseau, les saisies restent sur le téléphone
 et partent automatiquement dès que le Pi est de nouveau joignable (essai toutes les 30 s).
 
-Conseil : donnez au Pi une IP fixe (réservation DHCP dans la box) pour ne pas devoir
-changer l'adresse dans l'appli.
+Le téléphone et le Pi doivent être sur le même réseau Wi-Fi (certains Wi-Fi « invités »
+bloquent la découverte entre appareils).

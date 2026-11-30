@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     // Envoi vers le Raspberry
     private lateinit var synchro: Synchro
+    private lateinit var decouverte: Decouverte
     private val synchroExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var synchroEnCours = false
     private var etatSynchro = ""
@@ -90,7 +91,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
 
         store = InventaireStore(filesDir)
-        synchro = Synchro(store, getSharedPreferences("reglages", MODE_PRIVATE))
+        decouverte = Decouverte(this)
+        synchro = Synchro(store, getSharedPreferences("reglages", MODE_PRIVATE), decouverte)
         cameraExecutor = Executors.newSingleThreadExecutor()
         bip = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) } catch (e: Exception) { null }
 
@@ -289,7 +291,7 @@ class MainActivity : AppCompatActivity() {
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val nonEnvoyees = entrees.count { !it.envoye }
         val ligneSynchro = when {
-            synchro.url().isEmpty() -> "Raspberry non configuré (⚙)"
+            synchro.url().isEmpty() -> "Raspberry : recherche sur le Wi-Fi… ($nonEnvoyees en attente)"
             nonEnvoyees == 0 && etatSynchro != "OK" && etatSynchro.isNotEmpty() -> "⚠ $etatSynchro"
             nonEnvoyees == 0 -> "Raspberry : ✓ tout est envoyé"
             etatSynchro.isNotEmpty() && etatSynchro != "OK" -> "Raspberry : ⚠ $nonEnvoyees en attente ($etatSynchro)"
@@ -342,19 +344,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        decouverte.demarrer()
         minuterie.post(synchroPeriodique)
     }
 
     override fun onPause() {
         super.onPause()
         minuterie.removeCallbacks(synchroPeriodique)
+        decouverte.arreter()
     }
 
     private fun reglages() {
         val prefs = getSharedPreferences("reglages", MODE_PRIVATE)
         val marge = (16 * resources.displayMetrics.density).toInt()
         val champUrl = EditText(this).apply {
-            hint = "http://192.168.1.50:5000"
+            hint = "vide = automatique"
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setText(prefs.getString(Synchro.CLE_URL, ""))
         }
@@ -370,7 +374,11 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Réglages Raspberry")
-            .setMessage("Adresse du serveur d'inventaire sur le réseau local.\nLaisser vide pour travailler sans Raspberry.")
+            .setMessage(
+                (if (decouverte.adresse != null) "Trouvé sur le Wi-Fi : ${decouverte.nom}\n(${decouverte.adresse})"
+                 else "Aucun Raspberry trouvé sur le Wi-Fi pour l'instant.") +
+                    "\n\nLaissez l'adresse vide pour la recherche automatique, ou tapez-la pour la forcer."
+            )
             .setView(boite)
             .setPositiveButton("Enregistrer") { _, _ ->
                 var url = champUrl.text.toString().trim()

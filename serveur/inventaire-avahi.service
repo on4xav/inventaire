@@ -1,0 +1,10 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Annonce le serveur d'inventaire sur le Wi-Fi : l'appli le trouve toute seule -->
+<service-group>
+  <name replace-wildcards="yes">Inventaire sur %h</name>
+  <service>
+    <type>_inventaire._tcp</type>
+    <port>5000</port>
+  </service>
+</service-group>

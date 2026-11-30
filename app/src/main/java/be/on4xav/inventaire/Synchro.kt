@@ -12,16 +12,23 @@ import java.net.URLEncoder
  * Envoi des saisies au serveur du Raspberry (réseau local).
  * A appeler hors du fil d'affichage.
  */
-class Synchro(private val store: InventaireStore, private val prefs: SharedPreferences) {
+class Synchro(
+    private val store: InventaireStore,
+    private val prefs: SharedPreferences,
+    private val decouverte: Decouverte
+) {
 
     data class Resultat(val ok: Boolean, val message: String)
 
-    fun url(): String = prefs.getString(CLE_URL, "").orEmpty().trim().trimEnd('/')
+    /** Adresse saisie à la main dans ⚙ ; vide = recherche automatique. */
+    fun urlManuelle(): String = prefs.getString(CLE_URL, "").orEmpty().trim().trimEnd('/')
+    fun modeAuto(): Boolean = urlManuelle().isEmpty()
+    fun url(): String = urlManuelle().ifEmpty { decouverte.adresse.orEmpty() }
     fun appareil(): String = prefs.getString(CLE_APPAREIL, "").orEmpty().ifBlank { Build.MODEL }
 
     fun envoyer(): Resultat {
         val base = url()
-        if (base.isEmpty()) return Resultat(false, "Raspberry non configuré (⚙)")
+        if (base.isEmpty()) return Resultat(false, "recherche du Raspberry…")
         return try {
             // 1) les suppressions faites sur le téléphone
             for (id in store.suppressionsEnAttente()) {

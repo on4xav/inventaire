@@ -3,6 +3,8 @@ package be.on4xav.inventaire
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -59,7 +61,8 @@ import java.util.concurrent.Executors
 
 /**
  * Inventaire en 3 étapes :
- *   1. scanner l'article  →  2. scanner l'emplacement  →  3. quantité (+ photo)  →  on recommence
+ *   1. scanner l'emplacement  →  2. scanner l'article  →  3. quantité (+ photo)
+ * Après validation, on reste dans le même emplacement pour l'article suivant.
  * La liste des saisies, l'export et les réglages sont sur une page séparée (bouton « Liste »).
  */
 class MainActivity : AppCompatActivity() {
@@ -141,8 +144,8 @@ class MainActivity : AppCompatActivity() {
         b.groupeMode.addOnButtonCheckedListener { _, id, coche ->
             if (!coche) return@addOnButtonCheckedListener
             val texte = (id == b.btnModeTexte.id)
-            if (etape == 1) { modeTexteArticle = texte; prefs.edit().putBoolean(CLE_MODE_ARTICLE, texte).apply() }
-            if (etape == 2) { modeTexteEmplacement = texte; prefs.edit().putBoolean(CLE_MODE_EMPL, texte).apply() }
+            if (etape == 1) { modeTexteEmplacement = texte; prefs.edit().putBoolean(CLE_MODE_EMPL, texte).apply() }
+            if (etape == 2) { modeTexteArticle = texte; prefs.edit().putBoolean(CLE_MODE_ARTICLE, texte).apply() }
             modeTexte = texte
             demandeLecture = false
             majStatut()
@@ -160,7 +163,7 @@ class MainActivity : AppCompatActivity() {
         }
         b.btnMemeEmplacement.setOnClickListener {
             emplCourant = dernierEmplacement
-            allerEtape(3)
+            allerEtape(2)
         }
         b.btnMoins.setOnClickListener { changerQuantite(-1) }
         b.btnPlus.setOnClickListener { changerQuantite(+1) }
@@ -208,16 +211,16 @@ class MainActivity : AppCompatActivity() {
 
         when (n) {
             1 -> {
-                b.titreEtape.text = "① Scanner l'article"
-                b.champLayout.hint = "Référence de l'article"
-                b.champ.setText(refCourante)
-                modeTexte = modeTexteArticle
-            }
-            2 -> {
-                b.titreEtape.text = "② Scanner l'emplacement"
+                b.titreEtape.text = "① Emplacement"
                 b.champLayout.hint = "Emplacement (rayon, étagère…)"
                 b.champ.setText(emplCourant)
                 modeTexte = modeTexteEmplacement
+            }
+            2 -> {
+                b.titreEtape.text = "② Article"
+                b.champLayout.hint = "Référence de l'article"
+                b.champ.setText(refCourante)
+                modeTexte = modeTexteArticle
             }
             3 -> {
                 b.titreEtape.text = "③ Quantité"
@@ -233,9 +236,10 @@ class MainActivity : AppCompatActivity() {
         b.zoneChamp.visibility = scan
         b.zoneQuantite.visibility = if (n == 3) View.VISIBLE else View.GONE
         b.btnMemeEmplacement.visibility =
-            if (n == 2 && dernierEmplacement.isNotEmpty()) View.VISIBLE else View.GONE
-        b.btnMemeEmplacement.text = "↺ Même emplacement : $dernierEmplacement"
+            if (n == 1 && dernierEmplacement.isNotEmpty()) View.VISIBLE else View.GONE
+        b.btnMemeEmplacement.text = "↺ Reprendre : $dernierEmplacement"
         b.btnRetour.visibility = if (n == 1) View.GONE else View.VISIBLE
+        b.btnRetour.text = if (n == 2) "‹ Emplacement" else "‹ Article"
         b.btnSuivant.text = if (n == 3) "✔ VALIDER" else "Suivant ›"
 
         majEtapes()
@@ -256,6 +260,10 @@ class MainActivity : AppCompatActivity() {
     private fun suivant() {
         when (etape) {
             1 -> {
+                emplCourant = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
+                allerEtape(2)
+            }
+            2 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty()
                 if (v.isEmpty()) {
                     Toast.makeText(this, "Scannez ou tapez la référence de l'article", Toast.LENGTH_SHORT).show()
@@ -263,10 +271,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (v != refCourante) sourceRef = "manuel"
                 refCourante = v
-                allerEtape(2)
-            }
-            2 -> {
-                emplCourant = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
                 allerEtape(3)
             }
             3 -> valider()
@@ -277,35 +281,35 @@ class MainActivity : AppCompatActivity() {
     private fun valeurLue(valeur: String, source: String) {
         signaler()
         when (etape) {
-            1 -> { refCourante = valeur; sourceRef = source; allerEtape(2) }
-            2 -> { emplCourant = valeur; allerEtape(3) }
+            1 -> { emplCourant = valeur; allerEtape(2) }
+            2 -> { refCourante = valeur; sourceRef = source; allerEtape(3) }
         }
     }
 
+    /** Les 3 pavés en haut : bleu = étape en cours, vert = fait (avec la valeur lue), gris = à venir. */
     private fun majEtapes() {
-        fun bloc(num: Int, libelle: String, valeur: String): String {
-            val texte = if (num < etape && valeur.isNotEmpty()) "✓ ${html(valeur)}" else libelle
-            return when {
-                num == etape -> "<b><font color='#1F5FAD'>$texte</font></b>"
-                num < etape -> "<font color='#2E7D32'>$texte</font>"
-                else -> "<font color='#9E9E9E'>$texte</font>"
+        val rayon = 10 * resources.displayMetrics.density
+        fun pave(v: android.widget.TextView, num: Int, libelle: String, valeur: String) {
+            val (fond, texte) = when {
+                num == etape -> Pair(Color.parseColor("#1F5FAD"), Color.WHITE)
+                num < etape -> Pair(Color.parseColor("#2E7D32"), Color.WHITE)
+                else -> Pair(Color.parseColor("#E0E0E0"), Color.parseColor("#757575"))
             }
+            v.background = GradientDrawable().apply { cornerRadius = rayon; setColor(fond) }
+            v.setTextColor(texte)
+            v.text = if (num < etape) "✓ $libelle\n$valeur" else "${"①②③"[num - 1]} $libelle"
         }
-        val empl = if (etape > 2 && emplCourant.isEmpty()) "sans" else emplCourant
-        b.etapes.text = HtmlCompat.fromHtml(
-            bloc(1, "Article", refCourante) + " &nbsp;›&nbsp; " +
-                bloc(2, "Emplacement", empl) + " &nbsp;›&nbsp; " +
-                bloc(3, "Quantité", ""),
-            HtmlCompat.FROM_HTML_MODE_LEGACY
-        )
+        pave(b.etape1, 1, "Emplacement", emplCourant.ifEmpty { "(aucun)" })
+        pave(b.etape2, 2, "Article", refCourante)
+        pave(b.etape3, 3, "Quantité", "")
     }
 
     private fun majRecap() {
         val dejaTotal = entrees.filter { it.reference == refCourante }.sumOf { it.quantite }
         val dejaIci = entrees.filter { it.reference == refCourante && it.emplacement == emplCourant }.sumOf { it.quantite }
         val sb = StringBuilder()
-        sb.append("Article : <b>${html(refCourante)}</b><br>")
-        sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b>")
+        sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b><br>")
+        sb.append("Article : <b>${html(refCourante)}</b>")
         if (dejaTotal > 0) {
             sb.append("<br><font color='#E07A1F'>Déjà compté : $dejaTotal")
             if (dejaIci in 1 until dejaTotal) sb.append(" (dont $dejaIci ici)")
@@ -376,9 +380,9 @@ class MainActivity : AppCompatActivity() {
             lecteurCodes.process(image)
                 .addOnSuccessListener { codes ->
                     val valeur = codes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim()
-                    // A l'étape 2, on ignore le code de l'article encore visible dans l'image
+                    // A l'étape 2, on ignore l'étiquette d'emplacement encore visible dans l'image
                     if (valeur != null && !enPause && !modeTexte && etape == etapeLecture &&
-                        !(etape == 2 && valeur == refCourante)
+                        !(etape == 2 && valeur == emplCourant)
                     ) {
                         enPause = true
                         valeurLue(valeur, "code")
@@ -433,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             }
             lignes.size == 1 -> valeurLue(lignes[0], "texte")
             else -> AlertDialog.Builder(this)
-                .setTitle(if (etape == 1) "Quelle est la référence ?" else "Quel est l'emplacement ?")
+                .setTitle(if (etape == 1) "Quel est l'emplacement ?" else "Quelle est la référence ?")
                 .setItems(lignes.toTypedArray()) { _, i -> valeurLue(lignes[i], "texte") }
                 .setNegativeButton("Annuler") { _, _ -> majStatut() }
                 .show()
@@ -507,7 +511,7 @@ class MainActivity : AppCompatActivity() {
     private fun valider() {
         val q = b.quantite.text?.toString()?.toIntOrNull()
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
-        if (refCourante.isEmpty()) { allerEtape(1); return }
+        if (refCourante.isEmpty()) { allerEtape(2); return }
 
         val nouvelle = Entree(InventaireStore.maintenant(), refCourante, q, sourceRef, emplacement = emplCourant)
         store.ajouter(nouvelle)
@@ -518,12 +522,12 @@ class MainActivity : AppCompatActivity() {
         }
         Toast.makeText(this, "✔ ${nouvelle.reference} ×$q enregistré", Toast.LENGTH_SHORT).show()
 
+        // On reste dans le même emplacement : article suivant
         refCourante = ""
-        emplCourant = ""
         sourceRef = "manuel"
         rafraichirListe()
         lancerSynchro()
-        allerEtape(1)
+        allerEtape(2)
     }
 
     // ---------- Page liste ----------
@@ -699,6 +703,9 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Archiver et recommencer") { _, _ ->
                 store.archiver()
                 dernierEmplacement = ""
+                emplCourant = ""
+                refCourante = ""
+                allerEtape(1)
                 prefs.edit().remove(CLE_DERNIER_EMPL).apply()
                 rafraichirListe()
             }
@@ -782,10 +789,10 @@ class MainActivity : AppCompatActivity() {
         b.statut.text = when {
             photoPourId != null -> "Visez le produit puis 📷 Photo (pour la saisie choisie)"
             etape == 3 -> "Tapez la quantité (touches volume : + / −)"
-            etape == 1 && modeTexte -> "Cadrez la référence de l'article puis LIRE"
-            etape == 1 -> "Visez le code-barres de l'article"
-            modeTexte -> "Cadrez l'étiquette d'emplacement puis LIRE"
-            else -> "Visez l'étiquette de l'emplacement\n(ou tapez-la, ou Suivant si aucune)"
+            etape == 1 && modeTexte -> "Cadrez l'étiquette d'emplacement puis LIRE"
+            etape == 1 -> "Visez l'étiquette de l'emplacement\n(ou tapez-la, ou Suivant si aucune)"
+            modeTexte -> "Cadrez la référence de l'article puis LIRE"
+            else -> "Visez le code-barres de l'article"
         }
     }
 

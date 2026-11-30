@@ -8,6 +8,11 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -54,6 +59,19 @@ class MainActivity : AppCompatActivity() {
     private val lecteurTexte = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var bip: ToneGenerator? = null
 
+    // Envoi vers le Raspberry
+    private lateinit var synchro: Synchro
+    private val synchroExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var synchroEnCours = false
+    private var etatSynchro = ""
+    private val minuterie = Handler(Looper.getMainLooper())
+    private val synchroPeriodique = object : Runnable {
+        override fun run() {
+            lancerSynchro()
+            minuterie.postDelayed(this, 30_000)
+        }
+    }
+
     // Etat partagé avec le thread d'analyse caméra
     @Volatile private var modeTexte = false
     @Volatile private var enPause = false          // code lu, on attend la validation
@@ -72,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
 
         store = InventaireStore(filesDir)
+        synchro = Synchro(store, getSharedPreferences("reglages", MODE_PRIVATE))
         cameraExecutor = Executors.newSingleThreadExecutor()
         bip = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) } catch (e: Exception) { null }
 
@@ -104,6 +123,8 @@ class MainActivity : AppCompatActivity() {
         }
         b.btnPartager.setOnClickListener { partager() }
         b.btnNouveau.setOnClickListener { nouvelInventaire() }
+        b.btnReglages.setOnClickListener { reglages() }
+        b.compteur.setOnClickListener { lancerSynchro() }
 
         majStatut()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -232,6 +253,7 @@ class MainActivity : AppCompatActivity() {
 
         store.ajouter(Entree(InventaireStore.maintenant(), ref, q, sourceReference))
         rafraichirListe()
+        lancerSynchro()
 
         b.reference.setText("")
         b.quantite.setText("1")
@@ -250,9 +272,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Supprimer cette saisie ?")
             .setMessage("${e.reference}  ×${e.quantite}\n${e.date}")
             .setPositiveButton("Supprimer") { _, _ ->
-                entrees.removeAt(index)
-                store.ecrireTout(entrees)
+                store.supprimer(e.id)
                 rafraichirListe()
+                lancerSynchro()
             }
             .setNegativeButton("Annuler", null)
             .show()
@@ -265,7 +287,15 @@ class MainActivity : AppCompatActivity() {
         adaptateur.notifyDataSetChanged()
         val refs = entrees.map { it.reference }.distinct().size
         val version = packageManager.getPackageInfo(packageName, 0).versionName
-        b.compteur.text = "v$version — ${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs"
+        val nonEnvoyees = entrees.count { !it.envoye }
+        val ligneSynchro = when {
+            synchro.url().isEmpty() -> "Raspberry non configuré (⚙)"
+            nonEnvoyees == 0 && etatSynchro != "OK" && etatSynchro.isNotEmpty() -> "⚠ $etatSynchro"
+            nonEnvoyees == 0 -> "Raspberry : ✓ tout est envoyé"
+            etatSynchro.isNotEmpty() && etatSynchro != "OK" -> "Raspberry : ⚠ $nonEnvoyees en attente ($etatSynchro)"
+            else -> "Raspberry : $nonEnvoyees en attente d'envoi…"
+        }
+        b.compteur.text = "v$version — ${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs\n$ligneSynchro"
     }
 
     // ---------- Export ----------
@@ -290,6 +320,67 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Archiver et recommencer") { _, _ ->
                 store.archiver()
                 rafraichirListe()
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    // ---------- Raspberry ----------
+
+    private fun lancerSynchro() {
+        if (synchroEnCours) return
+        synchroEnCours = true
+        synchroExecutor.execute {
+            val r = synchro.envoyer()
+            runOnUiThread {
+                synchroEnCours = false
+                etatSynchro = r.message
+                rafraichirListe()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        minuterie.post(synchroPeriodique)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        minuterie.removeCallbacks(synchroPeriodique)
+    }
+
+    private fun reglages() {
+        val prefs = getSharedPreferences("reglages", MODE_PRIVATE)
+        val marge = (16 * resources.displayMetrics.density).toInt()
+        val champUrl = EditText(this).apply {
+            hint = "http://192.168.1.50:5000"
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setText(prefs.getString(Synchro.CLE_URL, ""))
+        }
+        val champNom = EditText(this).apply {
+            hint = "Nom de ce téléphone (ex. Crosscall 1)"
+            setText(prefs.getString(Synchro.CLE_APPAREIL, ""))
+        }
+        val boite = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(marge, marge / 2, marge, 0)
+            addView(champUrl)
+            addView(champNom)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Réglages Raspberry")
+            .setMessage("Adresse du serveur d'inventaire sur le réseau local.\nLaisser vide pour travailler sans Raspberry.")
+            .setView(boite)
+            .setPositiveButton("Enregistrer") { _, _ ->
+                var url = champUrl.text.toString().trim()
+                if (url.isNotEmpty() && !url.startsWith("http")) url = "http://$url"
+                prefs.edit()
+                    .putString(Synchro.CLE_URL, url)
+                    .putString(Synchro.CLE_APPAREIL, champNom.text.toString().trim())
+                    .apply()
+                etatSynchro = ""
+                lancerSynchro()
             }
             .setNegativeButton("Annuler", null)
             .show()
@@ -325,5 +416,6 @@ class MainActivity : AppCompatActivity() {
         lecteurCodes.close()
         lecteurTexte.close()
         bip?.release()
+        synchroExecutor.shutdown()
     }
 }

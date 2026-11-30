@@ -4,44 +4,77 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class Entree(
     val date: String,
     val reference: String,
     val quantite: Int,
-    val source: String // "code" ou "texte" ou "manuel"
+    val source: String,                       // "code", "texte" ou "manuel"
+    val id: String = UUID.randomUUID().toString(),
+    val envoye: Boolean = false               // déjà reçu par le Raspberry ?
 )
 
 /**
  * Stockage de l'inventaire en cours dans un CSV (séparateur ';' pour Excel en français).
  * Fichier : <stockage interne de l'appli>/inventaire.csv
+ * Toutes les méthodes sont synchronisées : l'envoi vers le Raspberry tourne sur un autre fil.
  */
 class InventaireStore(private val dossier: File) {
 
     private val fichier = File(dossier, "inventaire.csv")
-    private val entete = "date;reference;quantite;source"
+    private val fichierSuppressions = File(dossier, "suppressions.txt")
+    private val entete = "date;reference;quantite;source;id;envoye"
 
+    @Synchronized
     fun lire(): MutableList<Entree> {
         if (!fichier.exists()) return mutableListOf()
-        return fichier.readLines(Charsets.UTF_8)
+        var anciennesLignes = false
+        val liste = fichier.readLines(Charsets.UTF_8)
             .drop(1)
             .filter { it.isNotBlank() }
-            .mapNotNull { analyser(it) }
+            .mapNotNull { l -> analyser(l)?.also { if (it.second) anciennesLignes = true }?.first }
             .toMutableList()
+        if (anciennesLignes) ecrireTout(liste) // fige les identifiants des lignes de l'ancien format
+        return liste
     }
 
+    @Synchronized
     fun ajouter(e: Entree) {
         if (!fichier.exists()) fichier.writeText(entete + "\n", Charsets.UTF_8)
         fichier.appendText(versLigne(e) + "\n", Charsets.UTF_8)
     }
 
-    fun ecrireTout(liste: List<Entree>) {
+    @Synchronized
+    fun supprimer(id: String) {
+        ecrireTout(lire().filter { it.id != id })
+        fichierSuppressions.appendText(id + "\n", Charsets.UTF_8) // à supprimer aussi sur le Raspberry
+    }
+
+    @Synchronized
+    fun marquerEnvoyes(ids: Set<String>) {
+        ecrireTout(lire().map { if (it.id in ids) it.copy(envoye = true) else it })
+    }
+
+    @Synchronized
+    fun suppressionsEnAttente(): List<String> =
+        if (fichierSuppressions.exists()) fichierSuppressions.readLines().filter { it.isNotBlank() } else emptyList()
+
+    @Synchronized
+    fun retirerSuppression(id: String) {
+        val reste = suppressionsEnAttente().filter { it != id }
+        fichierSuppressions.writeText(reste.joinToString("") { it + "\n" }, Charsets.UTF_8)
+    }
+
+    @Synchronized
+    private fun ecrireTout(liste: List<Entree>) {
         val contenu = StringBuilder(entete).append('\n')
         liste.forEach { contenu.append(versLigne(it)).append('\n') }
         fichier.writeText(contenu.toString(), Charsets.UTF_8)
     }
 
     /** Met l'inventaire en cours de côté (dossier archives/) et repart à zéro. */
+    @Synchronized
     fun archiver() {
         if (!fichier.exists()) return
         val dest = File(dossier, "archives/inventaire_${horodatage()}.csv")
@@ -51,6 +84,7 @@ class InventaireStore(private val dossier: File) {
     }
 
     /** Crée deux fichiers à partager : le détail des saisies et les totaux par référence. */
+    @Synchronized
     fun exporter(): List<File> {
         val liste = lire()
         val dossierExport = File(dossier, "export").apply { mkdirs() }
@@ -59,7 +93,11 @@ class InventaireStore(private val dossier: File) {
         val bom = "﻿" // pour qu'Excel affiche bien les accents
 
         val detail = File(dossierExport, "inventaire_detail_$h.csv")
-        detail.writeText(bom + entete + "\n" + liste.joinToString("") { versLigne(it) + "\n" }, Charsets.UTF_8)
+        detail.writeText(
+            bom + "date;reference;quantite;source\n" +
+                liste.joinToString("") { listOf(it.date, it.reference, it.quantite.toString(), it.source).joinToString(";") { c -> champ(c) } + "\n" },
+            Charsets.UTF_8
+        )
 
         val totaux = File(dossierExport, "inventaire_totaux_$h.csv")
         val lignes = liste.groupBy { it.reference }
@@ -71,7 +109,8 @@ class InventaireStore(private val dossier: File) {
     }
 
     private fun versLigne(e: Entree) =
-        listOf(e.date, e.reference, e.quantite.toString(), e.source).joinToString(";") { champ(it) }
+        listOf(e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0")
+            .joinToString(";") { champ(it) }
 
     private fun champ(s: String): String {
         val propre = s.replace('\n', ' ').replace('\r', ' ')
@@ -79,11 +118,15 @@ class InventaireStore(private val dossier: File) {
             "\"" + propre.replace("\"", "\"\"") + "\"" else propre
     }
 
-    private fun analyser(ligne: String): Entree? {
+    /** Retourne l'entrée et un indicateur "ligne de l'ancien format (sans id)". */
+    private fun analyser(ligne: String): Pair<Entree, Boolean>? {
         val c = decouper(ligne)
         if (c.size < 4) return null
         val q = c[2].trim().toIntOrNull() ?: return null
-        return Entree(c[0], c[1], q, c[3])
+        val id = c.getOrNull(4)?.trim().orEmpty()
+        val envoye = c.getOrNull(5)?.trim() == "1"
+        return if (id.isEmpty()) Pair(Entree(c[0], c[1], q, c[3]), true)
+        else Pair(Entree(c[0], c[1], q, c[3], id, envoye), false)
     }
 
     private fun decouper(l: String): List<String> {

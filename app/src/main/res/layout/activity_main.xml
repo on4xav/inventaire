@@ -191,5 +191,16 @@
             android:layout_marginStart="4dp"
             android:layout_weight="1"
             android:text="Nouvel inventaire" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnReglages"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="56dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="⚙"
+            android:textSize="20sp" />
     </LinearLayout>
 </LinearLayout>

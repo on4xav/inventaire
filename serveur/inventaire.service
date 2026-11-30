@@ -1,0 +1,15 @@
+[Unit]
+Description=Serveur d'inventaire (Flask)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Remplacez "pi" par votre nom d'utilisateur si besoin
+User=pi
+WorkingDirectory=/home/pi/inventaire/serveur
+ExecStart=/usr/bin/python3 /home/pi/inventaire/serveur/serveur_inventaire.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

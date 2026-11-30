@@ -102,10 +102,11 @@ def recevoir():
             continue
         if not ident or not ref:
             continue
-        # INSERT OR IGNORE : si le téléphone renvoie deux fois la même saisie, elle n'est comptée qu'une fois
+        # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
-            "INSERT OR IGNORE INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite",
             (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil),
         )
         n += cur.rowcount

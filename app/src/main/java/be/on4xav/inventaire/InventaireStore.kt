@@ -51,6 +51,14 @@ class InventaireStore(private val dossier: File) {
         fichierSuppressions.appendText(id + "\n", Charsets.UTF_8) // à supprimer aussi sur le Raspberry
     }
 
+    /** Corrige une saisie ; elle sera renvoyée au Raspberry avec les nouvelles valeurs. */
+    @Synchronized
+    fun modifier(id: String, reference: String, quantite: Int) {
+        ecrireTout(lire().map {
+            if (it.id == id) it.copy(reference = reference, quantite = quantite, envoye = false) else it
+        })
+    }
+
     @Synchronized
     fun marquerEnvoyes(ids: Set<String>) {
         ecrireTout(lire().map { if (it.id in ids) it.copy(envoye = true) else it })

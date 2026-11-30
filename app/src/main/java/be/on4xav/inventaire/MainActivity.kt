@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
             if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
         }
 
+        b.liste.setOnItemClickListener { _, _, position, _ -> modifier(position) }
         b.liste.setOnItemLongClickListener { _, _, position, _ ->
             supprimer(position); true
         }
@@ -264,6 +265,70 @@ class MainActivity : AppCompatActivity() {
         b.reference.clearFocus(); b.quantite.clearFocus()
         enPause = false
         majStatut()
+    }
+
+    /** Appui court sur une ligne : corriger la quantité ou la référence. */
+    private fun modifier(position: Int) {
+        val index = entrees.size - 1 - position
+        if (index !in entrees.indices) return
+        val e = entrees[index]
+        val d = resources.displayMetrics.density
+        val marge = (16 * d).toInt()
+
+        val champRef = EditText(this).apply {
+            setText(e.reference)
+            hint = "Référence"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            maxLines = 1
+        }
+        val champQte = EditText(this).apply {
+            setText(e.quantite.toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            gravity = android.view.Gravity.CENTER
+            textSize = 22f
+            setSelectAllOnFocus(true)
+        }
+        fun bouton(texte: String, delta: Int) = com.google.android.material.button.MaterialButton(this).apply {
+            text = texte
+            textSize = 20f
+            setOnClickListener {
+                val q = (champQte.text.toString().toIntOrNull() ?: 0) + delta
+                champQte.setText(maxOf(0, q).toString())
+            }
+        }
+        val ligneQte = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(bouton("−", -1), LinearLayout.LayoutParams((64 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
+            addView(champQte, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(bouton("+", +1), LinearLayout.LayoutParams((64 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        val boite = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(marge, marge / 2, marge, 0)
+            addView(champRef)
+            addView(ligneQte)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Corriger la saisie")
+            .setMessage("Scannée le ${e.date}")
+            .setView(boite)
+            .setPositiveButton("Enregistrer") { _, _ ->
+                val ref = champRef.text.toString().trim()
+                val q = champQte.text.toString().toIntOrNull()
+                if (ref.isEmpty() || q == null) {
+                    Toast.makeText(this, "Référence ou quantité invalide", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (ref != e.reference || q != e.quantite) {
+                    store.modifier(e.id, ref, q)
+                    rafraichirListe()
+                    lancerSynchro()
+                }
+            }
+            .setNeutralButton("Supprimer") { _, _ -> supprimer(position) }
+            .setNegativeButton("Annuler", null)
+            .show()
     }
 
     private fun supprimer(position: Int) {

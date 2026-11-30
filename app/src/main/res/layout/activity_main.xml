@@ -35,6 +35,15 @@
             android:layout_margin="6dp"
             android:text="Lampe" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPhoto"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="6dp"
+            android:text="📷 Photo" />
+
         <TextView
             android:id="@+id/statut"
             android:layout_width="wrap_content"

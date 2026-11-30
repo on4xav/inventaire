@@ -8,3 +8,4 @@ local.properties
 *.keystore
 *.db
 __pycache__/
+serveur/photos/

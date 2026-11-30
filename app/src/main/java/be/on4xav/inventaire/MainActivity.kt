@@ -3,6 +3,9 @@ package be.on4xav.inventaire
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
@@ -12,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -30,6 +34,8 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -37,6 +43,8 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
+import java.io.File
 import be.on4xav.inventaire.databinding.ActivityMainBinding
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -58,6 +66,11 @@ class MainActivity : AppCompatActivity() {
     private val lecteurCodes = BarcodeScanning.getClient()
     private val lecteurTexte = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var bip: ToneGenerator? = null
+
+    // Photos
+    private var capture: ImageCapture? = null
+    private var photoPourId: String? = null      // photo à ajouter à une saisie existante
+    private var photoEnCours = false
 
     // Envoi vers le Raspberry
     private lateinit var synchro: Synchro
@@ -112,6 +125,7 @@ class MainActivity : AppCompatActivity() {
             camera?.cameraControl?.enableTorch(lampeAllumee)
         }
         b.preview.setOnClickListener { enPause = false; majStatut() }
+        b.btnPhoto.setOnClickListener { prendrePhoto() }
 
         b.btnMoins.setOnClickListener { changerQuantite(-1) }
         b.btnPlus.setOnClickListener { changerQuantite(+1) }
@@ -151,12 +165,31 @@ class MainActivity : AppCompatActivity() {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analyse.setAnalyzer(cameraExecutor) { image -> analyser(image) }
+            val prisePhoto = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setResolutionSelector(
+                    ResolutionSelector.Builder().setResolutionStrategy(
+                        ResolutionStrategy(Size(1600, 1200), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                    ).build()
+                )
+                .setJpegQuality(80)
+                .build()
             try {
                 fournisseur.unbindAll()
-                camera = fournisseur.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, apercu, analyse)
+                camera = fournisseur.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, apercu, analyse, prisePhoto)
+                capture = prisePhoto
             } catch (e: Exception) {
-                Toast.makeText(this, "Erreur caméra : ${e.message}", Toast.LENGTH_LONG).show()
+                // Caméra trop limitée pour scanner et photographier en même temps : on garde le scan
+                try {
+                    fournisseur.unbindAll()
+                    camera = fournisseur.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, apercu, analyse)
+                    capture = null
+                    b.btnPhoto.visibility = View.GONE
+                } catch (e2: Exception) {
+                    Toast.makeText(this, "Erreur caméra : ${e2.message}", Toast.LENGTH_LONG).show()
+                }
             }
+            camera?.cameraControl?.enableTorch(lampeAllumee)
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -214,6 +247,62 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    // ---------- Photos ----------
+
+    private fun prendrePhoto() {
+        val c = capture ?: return
+        if (photoEnCours) return
+        photoEnCours = true
+        val idCible = photoPourId
+        val dest = if (idCible != null) store.photo(idCible) else store.photoEnAttente
+        val tmp = File(dest.parentFile, "tmp_${System.currentTimeMillis()}.jpg")
+        b.statut.text = "Photo…"
+        c.takePicture(
+            ImageCapture.OutputFileOptions.Builder(tmp).build(),
+            ContextCompat.getMainExecutor(this),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(r: ImageCapture.OutputFileResults) {
+                    photoEnCours = false
+                    dest.delete(); tmp.renameTo(dest)
+                    signaler()
+                    if (idCible != null) {
+                        store.photoModifiee(idCible)
+                        photoPourId = null
+                        Toast.makeText(this@MainActivity, "Photo ajoutée à la saisie", Toast.LENGTH_SHORT).show()
+                        rafraichirListe()
+                        lancerSynchro()
+                    }
+                    majStatut()
+                }
+                override fun onError(e: ImageCaptureException) {
+                    photoEnCours = false
+                    tmp.delete()
+                    Toast.makeText(this@MainActivity, "Photo impossible : ${e.message}", Toast.LENGTH_LONG).show()
+                    majStatut()
+                }
+            }
+        )
+    }
+
+    /** Charge une photo réduite, dans le bon sens (les photos sont tournées via EXIF). */
+    private fun vignette(f: File, largeurMax: Int): Bitmap? {
+        return try {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, o)
+            var ech = 1
+            while (o.outWidth / (ech * 2) >= largeurMax || o.outHeight / (ech * 2) >= largeurMax) ech *= 2
+            val bmp = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = ech }) ?: return null
+            val angle = when (ExifInterface(f.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (angle == 0f) bmp
+            else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(angle) }, true)
+        } catch (e: Exception) { null }
+    }
+
     private fun choisirLigne(lignes: List<String>) {
         when {
             lignes.isEmpty() -> {
@@ -254,7 +343,9 @@ class MainActivity : AppCompatActivity() {
         if (ref.isEmpty()) { Toast.makeText(this, "Pas de référence", Toast.LENGTH_SHORT).show(); return }
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
 
-        store.ajouter(Entree(InventaireStore.maintenant(), ref, q, sourceReference))
+        val nouvelle = Entree(InventaireStore.maintenant(), ref, q, sourceReference)
+        store.ajouter(nouvelle)
+        store.attacherPhotoEnAttente(nouvelle.id)
         rafraichirListe()
         lancerSynchro()
 
@@ -309,7 +400,25 @@ class MainActivity : AppCompatActivity() {
             addView(champRef)
             addView(ligneQte)
         }
-        AlertDialog.Builder(this)
+        val fichierPhoto = store.photo(e.id)
+        if (fichierPhoto.exists()) {
+            vignette(fichierPhoto, 800)?.let { bmp ->
+                boite.addView(ImageView(this).apply {
+                    setImageBitmap(bmp)
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (220 * d).toInt()).apply { topMargin = marge / 2 })
+            }
+        }
+        val btnPhotoSaisie = com.google.android.material.button.MaterialButton(
+            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
+        ).apply {
+            text = if (fichierPhoto.exists()) "📷 Remplacer la photo" else "📷 Ajouter une photo"
+            visibility = if (capture != null) View.VISIBLE else View.GONE
+        }
+        boite.addView(btnPhotoSaisie)
+
+        val dialogue = AlertDialog.Builder(this)
             .setTitle("Corriger la saisie")
             .setMessage("Scannée le ${e.date}")
             .setView(boite)
@@ -328,7 +437,13 @@ class MainActivity : AppCompatActivity() {
             }
             .setNeutralButton("Supprimer") { _, _ -> supprimer(position) }
             .setNegativeButton("Annuler", null)
-            .show()
+            .create()
+        btnPhotoSaisie.setOnClickListener {
+            dialogue.dismiss()
+            photoPourId = e.id
+            majStatut()
+        }
+        dialogue.show()
     }
 
     private fun supprimer(position: Int) {
@@ -350,7 +465,9 @@ class MainActivity : AppCompatActivity() {
     private fun rafraichirListe() {
         entrees = store.lire()
         adaptateur.clear()
-        adaptateur.addAll(entrees.asReversed().map { "${it.reference}   ×${it.quantite}   (${it.date.takeLast(8)})" })
+        adaptateur.addAll(entrees.asReversed().map {
+            "${it.reference}   ×${it.quantite}   (${it.date.takeLast(8)})" + if (store.aPhoto(it.id)) "  📷" else ""
+        })
         adaptateur.notifyDataSetChanged()
         val refs = entrees.map { it.reference }.distinct().size
         val version = packageManager.getPackageInfo(packageName, 0).versionName
@@ -372,7 +489,7 @@ class MainActivity : AppCompatActivity() {
         val fichiers = store.exporter()
         val uris = ArrayList<Uri>(fichiers.map { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) })
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = "text/csv"
+            type = if (fichiers.size > 2) "*/*" else "text/csv"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             putExtra(Intent.EXTRA_SUBJECT, "Inventaire ${InventaireStore.maintenant()}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -464,7 +581,10 @@ class MainActivity : AppCompatActivity() {
     private fun majStatut() {
         b.btnLire.visibility = if (modeTexte) View.VISIBLE else View.GONE
         b.viseur.visibility = if (modeTexte) View.GONE else View.VISIBLE
+        val enAttente = store.photoEnAttente.exists()
+        b.btnPhoto.text = if (enAttente) "📷 ✓" else "📷 Photo"
         b.statut.text = when {
+            photoPourId != null -> "Visez le produit puis 📷 Photo (pour la saisie choisie)"
             modeTexte -> "Cadrez la référence puis LIRE (ou touche volume)"
             enPause -> "Code lu — validez, ou touchez l'image pour rescanner"
             else -> "Visez un code-barres"

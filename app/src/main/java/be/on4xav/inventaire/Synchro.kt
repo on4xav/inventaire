@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -55,6 +56,14 @@ class Synchro(
                 if (code !in 200..299) return Resultat(false, "Erreur serveur $code")
                 store.marquerEnvoyes(aEnvoyer.map { it.id }.toSet())
             }
+            // 3) les photos (seulement pour les saisies déjà reçues par le Pi)
+            val recues = store.lire().filter { it.envoye }.map { it.id }.toSet()
+            for (id in store.photosAEnvoyer()) {
+                if (id !in recues) continue
+                val code = envoyerFichier("$base/api/photos/${URLEncoder.encode(id, "UTF-8")}", store.photo(id))
+                if (code in 200..299) store.marquerPhotoEnvoyee(id)
+                else if (code != 404) return Resultat(false, "Erreur photo $code")
+            }
             Resultat(true, "OK")
         } catch (e: Exception) {
             Resultat(false, "Raspberry injoignable")
@@ -72,6 +81,23 @@ class Synchro(
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 c.outputStream.use { it.write(corps.toByteArray(Charsets.UTF_8)) }
             }
+            return c.responseCode
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun envoyerFichier(adresse: String, f: File): Int {
+        if (!f.exists()) return 404
+        val c = URL(adresse).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 3000
+            c.readTimeout = 20000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "image/jpeg")
+            c.setFixedLengthStreamingMode(f.length())
+            c.outputStream.use { sortie -> f.inputStream().use { it.copyTo(sortie) } }
             return c.responseCode
         } finally {
             c.disconnect()

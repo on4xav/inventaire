@@ -6,22 +6,42 @@ Serveur d'inventaire pour Raspberry Pi (réseau local).
 - Page web de suivi : http://<ip-du-pi>:5000/
 - Exports CSV (séparateur ';', lisibles dans Excel) : totaux et détail
 - Plusieurs inventaires successifs : bouton "Nouvel inventaire" sur la page
+- Photos des produits : dossier photos/ à côté du script, export en .zip
 
 Base de données : inventaire.db (SQLite) à côté de ce script.
 """
 import csv
 import io
 import os
+import re
 import sqlite3
+import zipfile
 from datetime import datetime
 
-from flask import Flask, Response, g, jsonify, redirect, render_template_string, request, url_for
+from flask import (Flask, Response, g, jsonify, redirect, render_template_string, request,
+                   send_from_directory, url_for)
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 BASE = os.environ.get("INVENTAIRE_DB", os.path.join(DOSSIER, "inventaire.db"))
 PORT = int(os.environ.get("INVENTAIRE_PORT", "5000"))
+PHOTOS = os.environ.get("INVENTAIRE_PHOTOS", os.path.join(DOSSIER, "photos"))
+os.makedirs(PHOTOS, exist_ok=True)
+ID_VALIDE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 Mo par requête
+
+
+def chemin_photo(ident):
+    return os.path.join(PHOTOS, f"{ident}.jpg")
+
+
+def ids_avec_photo():
+    return {f[:-4] for f in os.listdir(PHOTOS) if f.endswith(".jpg")}
+
+
+def nom_photo(reference, ident):
+    return f"{re.sub(r'[^A-Za-z0-9._-]', '_', reference)[:40]}_{ident[:8]}.jpg"
 
 
 # ---------------------------------------------------------------- base de données
@@ -118,9 +138,34 @@ def recevoir():
 def supprimer(ident):
     cur = db().execute("DELETE FROM saisies WHERE id = ?", (ident,))
     db().commit()
+    if ID_VALIDE.fullmatch(ident) and os.path.exists(chemin_photo(ident)):
+        os.remove(chemin_photo(ident))
     if cur.rowcount == 0:
         return jsonify(ok=False, erreur="inconnue"), 404
     return jsonify(ok=True)
+
+
+@app.post("/api/photos/<ident>")
+def recevoir_photo(ident):
+    if not ID_VALIDE.fullmatch(ident):
+        return jsonify(ok=False, erreur="id invalide"), 400
+    if db().execute("SELECT 1 FROM saisies WHERE id = ?", (ident,)).fetchone() is None:
+        return jsonify(ok=False, erreur="saisie inconnue"), 404
+    donnees = request.get_data()
+    if not donnees.startswith(b"\xff\xd8"):
+        return jsonify(ok=False, erreur="pas un JPEG"), 400
+    tmp = chemin_photo(ident) + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(donnees)
+    os.replace(tmp, chemin_photo(ident))
+    return jsonify(ok=True)
+
+
+@app.get("/photo/<ident>.jpg")
+def voir_photo(ident):
+    if not ID_VALIDE.fullmatch(ident):
+        return "Introuvable", 404
+    return send_from_directory(PHOTOS, f"{ident}.jpg")
 
 
 # ---------------------------------------------------------------- page web
@@ -146,6 +191,7 @@ PAGE = """<!doctype html>
  th{background:#e9eef6} td.n{text-align:right;font-variant-numeric:tabular-nums}
  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px} @media(max-width:800px){.cols{grid-template-columns:1fr}}
  form.nouveau{display:inline}
+ img.mini{height:42px;width:56px;object-fit:cover;border-radius:4px;vertical-align:middle}
 </style></head><body>
 <header><h1>{{ inv.nom }}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small></header>
 <main>
@@ -158,6 +204,7 @@ PAGE = """<!doctype html>
  <div class="boutons">
   <a href="{{ url_for('export', inv_id=inv.id, genre='totaux') }}">⬇ CSV totaux</a>
   <a href="{{ url_for('export', inv_id=inv.id, genre='detail') }}" class="secondaire">⬇ CSV détail</a>
+  {% if stats_photos %}<a href="{{ url_for('export_photos', inv_id=inv.id) }}" class="secondaire">⬇ Photos ({{ stats_photos }})</a>{% endif %}
   <form class="nouveau" method="post" action="{{ url_for('nouveau') }}"
         onsubmit="var n=prompt('Nom du nouvel inventaire ?','Inventaire du {{ aujourdhui }}'); if(!n) return false; this.nom.value=n;">
    <input type="hidden" name="nom"><button class="secondaire">Nouvel inventaire</button>
@@ -165,13 +212,15 @@ PAGE = """<!doctype html>
  </div>
  <div class="cols">
   <div><h3>Totaux par référence</h3>
-   <table><tr><th>Référence</th><th>Quantité</th><th>Saisies</th></tr>
-   {% for t in totaux %}<tr><td>{{ t.reference }}</td><td class="n">{{ t.total }}</td><td class="n">{{ t.nb }}</td></tr>
-   {% else %}<tr><td colspan="3">Aucune saisie pour l'instant</td></tr>{% endfor %}
+   <table><tr><th>Photo</th><th>Référence</th><th>Quantité</th><th>Saisies</th></tr>
+   {% for t in totaux %}<tr><td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>
+     <td>{{ t.reference }}</td><td class="n">{{ t.total }}</td><td class="n">{{ t.nb }}</td></tr>
+   {% else %}<tr><td colspan="4">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div>
   <div><h3>Dernières saisies</h3>
-   <table><tr><th>Heure</th><th>Référence</th><th>Qté</th><th>Téléphone</th></tr>
-   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td class="n">{{ s.quantite }}</td><td>{{ s.appareil }}</td></tr>
+   <table><tr><th>Heure</th><th>Référence</th><th>Qté</th><th>Téléphone</th><th></th></tr>
+   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td class="n">{{ s.quantite }}</td><td>{{ s.appareil }}</td>
+     <td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td></tr>
    {% endfor %}
    </table></div>
  </div>
@@ -179,7 +228,8 @@ PAGE = """<!doctype html>
  <table><tr><th>Nom</th><th>Début</th><th>Saisies</th><th>Exports</th></tr>
  {% for a in anciens %}<tr><td>{{ a.nom }}</td><td>{{ a.debut }}</td><td class="n">{{ a.nb }}</td>
   <td><a href="{{ url_for('export', inv_id=a.id, genre='totaux') }}">totaux</a> ·
-      <a href="{{ url_for('export', inv_id=a.id, genre='detail') }}">détail</a></td></tr>{% endfor %}
+      <a href="{{ url_for('export', inv_id=a.id, genre='detail') }}">détail</a> ·
+      <a href="{{ url_for('export_photos', inv_id=a.id) }}">photos</a></td></tr>{% endfor %}
  </table>{% endif %}
 </main></body></html>"""
 
@@ -204,8 +254,15 @@ def accueil():
         "SELECT i.*, (SELECT COUNT(*) FROM saisies s WHERE s.inventaire = i.id) nb "
         "FROM inventaires i WHERE actif = 0 ORDER BY id DESC"
     ).fetchall()
+    avec_photo = ids_avec_photo()
+    photo_ref, n_photos = {}, 0
+    for r in db().execute("SELECT id, reference FROM saisies WHERE inventaire = ? ORDER BY date DESC", (inv["id"],)):
+        if r["id"] in avec_photo:
+            n_photos += 1
+            photo_ref.setdefault(r["reference"], r["id"])  # photo la plus récente de chaque référence
     return render_template_string(
         PAGE, inv=inv, stats=stats, totaux=totaux, dernieres=dernieres, anciens=anciens,
+        avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -238,18 +295,37 @@ def export(inv_id, genre):
         ):
             w.writerow(list(r))
     else:
-        w.writerow(["date", "reference", "quantite", "source", "telephone", "recu"])
+        w.writerow(["date", "reference", "quantite", "source", "telephone", "recu", "photo"])
+        avec_photo = ids_avec_photo()
         for r in db().execute(
-            "SELECT date, reference, quantite, source, appareil, recu FROM saisies "
+            "SELECT date, reference, quantite, source, appareil, recu, id FROM saisies "
             "WHERE inventaire = ? ORDER BY date", (inv_id,)
         ):
-            w.writerow(list(r))
+            ligne = list(r)
+            ident = ligne.pop()
+            w.writerow(ligne + [nom_photo(r["reference"], ident) if ident in avec_photo else ""])
     nom = f"{inv['nom']}_{genre}".replace(" ", "_").replace("/", "-")
     return Response(
         "﻿" + sortie.getvalue(),  # BOM : accents corrects dans Excel
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{nom}.csv"'},
     )
+
+
+@app.get("/export/<int:inv_id>/photos.zip")
+def export_photos(inv_id):
+    inv = db().execute("SELECT * FROM inventaires WHERE id = ?", (inv_id,)).fetchone()
+    if inv is None:
+        return "Introuvable", 404
+    avec_photo = ids_avec_photo()
+    tampon = io.BytesIO()
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_STORED) as z:  # JPEG déjà compressé
+        for r in db().execute("SELECT id, reference FROM saisies WHERE inventaire = ?", (inv_id,)):
+            if r["id"] in avec_photo:
+                z.write(chemin_photo(r["id"]), nom_photo(r["reference"], r["id"]))
+    nom = f"{inv['nom']}_photos".replace(" ", "_").replace("/", "-")
+    return Response(tampon.getvalue(), mimetype="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{nom}.zip"'})
 
 
 initialiser()

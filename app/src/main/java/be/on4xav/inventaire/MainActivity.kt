@@ -1,0 +1,328 @@
+package be.on4xav.inventaire
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.util.Size
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.ArrayAdapter
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import be.on4xav.inventaire.databinding.ActivityMainBinding
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var b: ActivityMainBinding
+    private lateinit var store: InventaireStore
+    private lateinit var adaptateur: ArrayAdapter<String>
+    private var entrees = mutableListOf<Entree>()
+
+    private lateinit var cameraExecutor: ExecutorService
+    private var camera: Camera? = null
+    private var lampeAllumee = false
+    private val lecteurCodes = BarcodeScanning.getClient()
+    private val lecteurTexte = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var bip: ToneGenerator? = null
+
+    // Etat partagé avec le thread d'analyse caméra
+    @Volatile private var modeTexte = false
+    @Volatile private var enPause = false          // code lu, on attend la validation
+    @Volatile private var demandeLecture = false   // mode texte : lire la prochaine image
+    private var sourceReference = "manuel"
+
+    private val demandePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+            if (ok) demarrerCamera()
+            else Toast.makeText(this, "La caméra est nécessaire pour scanner", Toast.LENGTH_LONG).show()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(b.root)
+
+        store = InventaireStore(filesDir)
+        cameraExecutor = Executors.newSingleThreadExecutor()
+        bip = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) } catch (e: Exception) { null }
+
+        adaptateur = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
+        b.liste.adapter = adaptateur
+        rafraichirListe()
+
+        b.groupeMode.addOnButtonCheckedListener { _, id, coche ->
+            if (!coche) return@addOnButtonCheckedListener
+            modeTexte = (id == b.btnModeTexte.id)
+            enPause = false
+            majStatut()
+        }
+        b.btnLire.setOnClickListener { declencherLecture() }
+        b.btnLampe.setOnClickListener {
+            lampeAllumee = !lampeAllumee
+            camera?.cameraControl?.enableTorch(lampeAllumee)
+        }
+        b.preview.setOnClickListener { enPause = false; majStatut() }
+
+        b.btnMoins.setOnClickListener { changerQuantite(-1) }
+        b.btnPlus.setOnClickListener { changerQuantite(+1) }
+        b.btnValider.setOnClickListener { valider() }
+        b.quantite.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
+        }
+
+        b.liste.setOnItemLongClickListener { _, _, position, _ ->
+            supprimer(position); true
+        }
+        b.btnPartager.setOnClickListener { partager() }
+        b.btnNouveau.setOnClickListener { nouvelInventaire() }
+
+        majStatut()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+            demarrerCamera()
+        else demandePermission.launch(Manifest.permission.CAMERA)
+    }
+
+    // ---------- Caméra ----------
+
+    private fun demarrerCamera() {
+        val futur = ProcessCameraProvider.getInstance(this)
+        futur.addListener({
+            val fournisseur = futur.get()
+            val apercu = Preview.Builder().build().also { it.setSurfaceProvider(b.preview.surfaceProvider) }
+            val selecteurResolution = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                ).build()
+            val analyse = ImageAnalysis.Builder()
+                .setResolutionSelector(selecteurResolution)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            analyse.setAnalyzer(cameraExecutor) { image -> analyser(image) }
+            try {
+                fournisseur.unbindAll()
+                camera = fournisseur.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, apercu, analyse)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Erreur caméra : ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    @androidx.annotation.OptIn(ExperimentalGetImage::class)
+    private fun analyser(proxy: ImageProxy) {
+        val media = proxy.image
+        if (media == null || enPause || (modeTexte && !demandeLecture)) {
+            proxy.close(); return
+        }
+        val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
+
+        if (!modeTexte) {
+            lecteurCodes.process(image)
+                .addOnSuccessListener { codes ->
+                    val valeur = codes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
+                    if (valeur != null && !enPause && !modeTexte) {
+                        enPause = true
+                        referenceLue(valeur.trim(), "code")
+                    }
+                }
+                .addOnCompleteListener { proxy.close() }
+        } else {
+            demandeLecture = false
+            lecteurTexte.process(image)
+                .addOnSuccessListener { resultat ->
+                    val lignes = resultat.textBlocks
+                        .flatMap { it.lines }
+                        .map { it.text.trim() }
+                        .filter { it.length >= 3 }
+                        .distinct()
+                        // les lignes contenant des chiffres (souvent les références) en premier
+                        .sortedByDescending { l -> l.any { it.isDigit() } }
+                    choisirLigne(lignes)
+                }
+                .addOnFailureListener { Toast.makeText(this, "Lecture impossible", Toast.LENGTH_SHORT).show() }
+                .addOnCompleteListener { proxy.close() }
+        }
+    }
+
+    private fun declencherLecture() {
+        if (modeTexte) {
+            b.statut.text = "Lecture du texte…"
+            demandeLecture = true
+        } else {
+            enPause = false
+            majStatut()
+        }
+    }
+
+    /** Les touches volume servent de gâchette (pratique avec des gants). */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            declencherLecture(); return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun choisirLigne(lignes: List<String>) {
+        when {
+            lignes.isEmpty() -> {
+                Toast.makeText(this, "Aucun texte lu, rapprochez-vous", Toast.LENGTH_SHORT).show()
+                majStatut()
+            }
+            lignes.size == 1 -> referenceLue(lignes[0], "texte")
+            else -> AlertDialog.Builder(this)
+                .setTitle("Quelle est la référence ?")
+                .setItems(lignes.toTypedArray()) { _, i -> referenceLue(lignes[i], "texte") }
+                .setNegativeButton("Annuler") { _, _ -> majStatut() }
+                .show()
+        }
+    }
+
+    private fun referenceLue(valeur: String, source: String) {
+        sourceReference = source
+        b.reference.setText(valeur)
+        signaler()
+        val total = entrees.filter { it.reference == valeur }.sumOf { it.quantite }
+        b.statut.text = if (total > 0) "Déjà compté : $total — tapez la quantité" else "Lu ✓ — tapez la quantité"
+        b.quantite.requestFocus()
+        b.quantite.selectAll()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.showSoftInput(b.quantite, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    // ---------- Saisie ----------
+
+    private fun changerQuantite(delta: Int) {
+        val q = (b.quantite.text?.toString()?.toIntOrNull() ?: 0) + delta
+        b.quantite.setText(maxOf(0, q).toString())
+    }
+
+    private fun valider() {
+        val ref = b.reference.text?.toString()?.trim().orEmpty()
+        val q = b.quantite.text?.toString()?.toIntOrNull()
+        if (ref.isEmpty()) { Toast.makeText(this, "Pas de référence", Toast.LENGTH_SHORT).show(); return }
+        if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
+
+        store.ajouter(Entree(InventaireStore.maintenant(), ref, q, sourceReference))
+        rafraichirListe()
+
+        b.reference.setText("")
+        b.quantite.setText("1")
+        sourceReference = "manuel"
+        cacherClavier()
+        b.reference.clearFocus(); b.quantite.clearFocus()
+        enPause = false
+        majStatut()
+    }
+
+    private fun supprimer(position: Int) {
+        val index = entrees.size - 1 - position // liste affichée du plus récent au plus ancien
+        if (index !in entrees.indices) return
+        val e = entrees[index]
+        AlertDialog.Builder(this)
+            .setTitle("Supprimer cette saisie ?")
+            .setMessage("${e.reference}  ×${e.quantite}\n${e.date}")
+            .setPositiveButton("Supprimer") { _, _ ->
+                entrees.removeAt(index)
+                store.ecrireTout(entrees)
+                rafraichirListe()
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun rafraichirListe() {
+        entrees = store.lire()
+        adaptateur.clear()
+        adaptateur.addAll(entrees.asReversed().map { "${it.reference}   ×${it.quantite}   (${it.date.takeLast(8)})" })
+        adaptateur.notifyDataSetChanged()
+        val refs = entrees.map { it.reference }.distinct().size
+        b.compteur.text = "${entrees.size} saisies — $refs références — ${entrees.sumOf { it.quantite }} pièces"
+    }
+
+    // ---------- Export ----------
+
+    private fun partager() {
+        if (entrees.isEmpty()) { Toast.makeText(this, "Inventaire vide", Toast.LENGTH_SHORT).show(); return }
+        val fichiers = store.exporter()
+        val uris = ArrayList<Uri>(fichiers.map { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/csv"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, "Inventaire ${InventaireStore.maintenant()}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, "Envoyer l'inventaire"))
+    }
+
+    private fun nouvelInventaire() {
+        AlertDialog.Builder(this)
+            .setTitle("Nouvel inventaire")
+            .setMessage("L'inventaire en cours (${entrees.size} saisies) sera archivé dans le téléphone et la liste remise à zéro.\n\nPensez à le partager avant.")
+            .setPositiveButton("Archiver et recommencer") { _, _ ->
+                store.archiver()
+                rafraichirListe()
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    // ---------- Divers ----------
+
+    private fun majStatut() {
+        b.btnLire.visibility = if (modeTexte) View.VISIBLE else View.GONE
+        b.viseur.visibility = if (modeTexte) View.GONE else View.VISIBLE
+        b.statut.text = when {
+            modeTexte -> "Cadrez la référence puis LIRE (ou touche volume)"
+            enPause -> "Code lu — validez, ou touchez l'image pour rescanner"
+            else -> "Visez un code-barres"
+        }
+    }
+
+    private fun signaler() {
+        bip?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+        val vibreur: Vibrator? = if (Build.VERSION.SDK_INT >= 31)
+            getSystemService(VibratorManager::class.java)?.defaultVibrator
+        else @Suppress("DEPRECATION") getSystemService(VIBRATOR_SERVICE) as? Vibrator
+        vibreur?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    private fun cacherClavier() {
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(b.root.windowToken, 0)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraExecutor.shutdown()
+        lecteurCodes.close()
+        lecteurTexte.close()
+        bip?.release()
+    }
+}

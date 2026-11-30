@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icône : une caisse avec un code-barres -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#F2C58A" android:pathData="M30,36h48v40h-48z" />
+    <path android:fillColor="#D9A25E" android:pathData="M30,36h48v6h-48z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M38,50h32v18h-32z" />
+    <path android:fillColor="#222222"
+        android:pathData="M41,53h2v12h-2zM45,53h1v12h-1zM48,53h3v12h-3zM53,53h1v12h-1zM56,53h2v12h-2zM60,53h1v12h-1zM63,53h3v12h-3zM67,53h1v12h-1z" />
+</vector>

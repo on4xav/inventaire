@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Inventaire" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#1F5FAD</item>
+        <item name="colorSecondary">#E07A1F</item>
+        <item name="android:statusBarColor">#1F5FAD</item>
+    </style>
+</resources>

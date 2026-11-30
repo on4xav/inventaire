@@ -15,7 +15,8 @@ data class Entree(
     val quantite: Int,
     val source: String,                       // "code", "texte" ou "manuel"
     val id: String = UUID.randomUUID().toString(),
-    val envoye: Boolean = false               // déjà reçu par le Raspberry ?
+    val envoye: Boolean = false,              // déjà reçu par le Raspberry ?
+    val emplacement: String = ""              // rayon, étagère… (vide = non précisé)
 )
 
 /**
@@ -58,7 +59,7 @@ class InventaireStore(private val dossier: File) {
 
     @Synchronized
     fun marquerPhotoEnvoyee(id: String) { repereEnvoi(id).createNewFile() }
-    private val entete = "date;reference;quantite;source;id;envoye"
+    private val entete = "date;reference;quantite;source;id;envoye;emplacement"
 
     @Synchronized
     fun lire(): MutableList<Entree> {
@@ -88,9 +89,10 @@ class InventaireStore(private val dossier: File) {
 
     /** Corrige une saisie ; elle sera renvoyée au Raspberry avec les nouvelles valeurs. */
     @Synchronized
-    fun modifier(id: String, reference: String, quantite: Int) {
+    fun modifier(id: String, reference: String, emplacement: String, quantite: Int) {
         ecrireTout(lire().map {
-            if (it.id == id) it.copy(reference = reference, quantite = quantite, envoye = false) else it
+            if (it.id == id) it.copy(reference = reference, emplacement = emplacement, quantite = quantite, envoye = false)
+            else it
         })
     }
 
@@ -133,7 +135,7 @@ class InventaireStore(private val dossier: File) {
         }
     }
 
-    /** Crée deux fichiers à partager : le détail des saisies et les totaux par référence. */
+    /** Fichiers à partager : totaux par référence, totaux par emplacement, détail, et zip des photos. */
     @Synchronized
     fun exporter(): List<File> {
         val liste = lire()
@@ -144,9 +146,9 @@ class InventaireStore(private val dossier: File) {
 
         val detail = File(dossierExport, "inventaire_detail_$h.csv")
         detail.writeText(
-            bom + "date;reference;quantite;source;photo\n" +
+            bom + "date;reference;emplacement;quantite;source;photo\n" +
                 liste.joinToString("") {
-                    listOf(it.date, it.reference, it.quantite.toString(), it.source, if (aPhoto(it.id)) nomPhoto(it) else "")
+                    listOf(it.date, it.reference, it.emplacement, it.quantite.toString(), it.source, if (aPhoto(it.id)) nomPhoto(it) else "")
                         .joinToString(";") { c -> champ(c) } + "\n"
                 },
             Charsets.UTF_8
@@ -158,8 +160,16 @@ class InventaireStore(private val dossier: File) {
             .map { (ref, saisies) -> "${champ(ref)};${saisies.sumOf { it.quantite }};${saisies.size}" }
         totaux.writeText(bom + "reference;quantite_totale;nb_saisies\n" + lignes.joinToString("") { it + "\n" }, Charsets.UTF_8)
 
+        val parEmplacement = File(dossierExport, "inventaire_emplacements_$h.csv")
+        val lignesEmpl = liste.groupBy { Pair(it.emplacement, it.reference) }
+            .toList()
+            .sortedWith(compareBy({ it.first.first }, { it.first.second }))
+            .map { (cle, saisies) -> "${champ(cle.first)};${champ(cle.second)};${saisies.sumOf { it.quantite }}" }
+        parEmplacement.writeText(bom + "emplacement;reference;quantite\n" + lignesEmpl.joinToString("") { it + "\n" }, Charsets.UTF_8)
+
+        val fichiers = mutableListOf(totaux, parEmplacement, detail)
         val avecPhoto = liste.filter { aPhoto(it.id) }
-        if (avecPhoto.isEmpty()) return listOf(totaux, detail)
+        if (avecPhoto.isEmpty()) return fichiers
         val zip = File(dossierExport, "inventaire_photos_$h.zip")
         ZipOutputStream(FileOutputStream(zip)).use { z ->
             avecPhoto.forEach { e ->
@@ -168,7 +178,8 @@ class InventaireStore(private val dossier: File) {
                 z.closeEntry()
             }
         }
-        return listOf(totaux, detail, zip)
+        fichiers.add(zip)
+        return fichiers
     }
 
     /** Nom lisible de la photo dans les exports : REFERENCE_xxxxxxxx.jpg */
@@ -178,7 +189,7 @@ class InventaireStore(private val dossier: File) {
     }
 
     private fun versLigne(e: Entree) =
-        listOf(e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0")
+        listOf(e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement)
             .joinToString(";") { champ(it) }
 
     private fun champ(s: String): String {
@@ -194,8 +205,9 @@ class InventaireStore(private val dossier: File) {
         val q = c[2].trim().toIntOrNull() ?: return null
         val id = c.getOrNull(4)?.trim().orEmpty()
         val envoye = c.getOrNull(5)?.trim() == "1"
-        return if (id.isEmpty()) Pair(Entree(c[0], c[1], q, c[3]), true)
-        else Pair(Entree(c[0], c[1], q, c[3], id, envoye), false)
+        val emplacement = c.getOrNull(6).orEmpty()
+        return if (id.isEmpty()) Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement), true)
+        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement), false)
     }
 
     private fun decouper(l: String): List<String> {

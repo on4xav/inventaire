@@ -49,6 +49,7 @@ class Synchro(
                             .put("reference", it.reference)
                             .put("quantite", it.quantite)
                             .put("source", it.source)
+                            .put("emplacement", it.emplacement)
                     )
                 }
                 val corps = JSONObject().put("appareil", appareil()).put("saisies", saisies).toString()

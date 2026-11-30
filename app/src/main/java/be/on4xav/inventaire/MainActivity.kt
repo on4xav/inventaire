@@ -13,20 +13,22 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
-import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.InputType
 import android.util.Size
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -43,32 +45,41 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.text.HtmlCompat
 import androidx.exifinterface.media.ExifInterface
-import java.io.File
 import be.on4xav.inventaire.databinding.ActivityMainBinding
+import com.google.android.material.button.MaterialButton
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
+/**
+ * Inventaire en 3 étapes :
+ *   1. scanner l'article  →  2. scanner l'emplacement  →  3. quantité (+ photo)  →  on recommence
+ * La liste des saisies, l'export et les réglages sont sur une page séparée (bouton « Liste »).
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
     private lateinit var store: InventaireStore
     private lateinit var adaptateur: ArrayAdapter<String>
     private var entrees = mutableListOf<Entree>()
+    private val prefs by lazy { getSharedPreferences("reglages", MODE_PRIVATE) }
 
+    // Caméra
     private lateinit var cameraExecutor: ExecutorService
     private var camera: Camera? = null
+    private var capture: ImageCapture? = null
     private var lampeAllumee = false
     private val lecteurCodes = BarcodeScanning.getClient()
     private val lecteurTexte = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var bip: ToneGenerator? = null
 
     // Photos
-    private var capture: ImageCapture? = null
     private var photoPourId: String? = null      // photo à ajouter à une saisie existante
     private var photoEnCours = false
 
@@ -86,11 +97,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Etat partagé avec le thread d'analyse caméra
+    // Saisie en cours
+    private var etape = 1
+    private var refCourante = ""
+    private var sourceRef = "manuel"
+    private var emplCourant = ""
+    private var dernierEmplacement = ""
+    private var modeTexteArticle = false
+    private var modeTexteEmplacement = false
+
+    // Etat partagé avec le fil d'analyse caméra
     @Volatile private var modeTexte = false
-    @Volatile private var enPause = false          // code lu, on attend la validation
+    @Volatile private var enPause = false          // pas de lecture (étape 3, liste ouverte…)
     @Volatile private var demandeLecture = false   // mode texte : lire la prochaine image
-    private var sourceReference = "manuel"
+    @Volatile private var ignorerAvant = 0L        // petit délai après un changement d'étape
+    @Volatile private var listeOuverte = false
 
     private val demandePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -105,18 +126,25 @@ class MainActivity : AppCompatActivity() {
 
         store = InventaireStore(filesDir)
         decouverte = Decouverte(this)
-        synchro = Synchro(store, getSharedPreferences("reglages", MODE_PRIVATE), decouverte)
+        synchro = Synchro(store, prefs, decouverte)
         cameraExecutor = Executors.newSingleThreadExecutor()
         bip = try { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) } catch (e: Exception) { null }
 
+        dernierEmplacement = prefs.getString(CLE_DERNIER_EMPL, "").orEmpty()
+        modeTexteArticle = prefs.getBoolean(CLE_MODE_ARTICLE, false)
+        modeTexteEmplacement = prefs.getBoolean(CLE_MODE_EMPL, false)
+
         adaptateur = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
         b.liste.adapter = adaptateur
-        rafraichirListe()
 
+        // --- page scan
         b.groupeMode.addOnButtonCheckedListener { _, id, coche ->
             if (!coche) return@addOnButtonCheckedListener
-            modeTexte = (id == b.btnModeTexte.id)
-            enPause = false
+            val texte = (id == b.btnModeTexte.id)
+            if (etape == 1) { modeTexteArticle = texte; prefs.edit().putBoolean(CLE_MODE_ARTICLE, texte).apply() }
+            if (etape == 2) { modeTexteEmplacement = texte; prefs.edit().putBoolean(CLE_MODE_EMPL, texte).apply() }
+            modeTexte = texte
+            demandeLecture = false
             majStatut()
         }
         b.btnLire.setOnClickListener { declencherLecture() }
@@ -124,30 +152,170 @@ class MainActivity : AppCompatActivity() {
             lampeAllumee = !lampeAllumee
             camera?.cameraControl?.enableTorch(lampeAllumee)
         }
-        b.preview.setOnClickListener { enPause = false; majStatut() }
         b.btnPhoto.setOnClickListener { prendrePhoto() }
+        b.preview.setOnClickListener { if (etape < 3) declencherLecture() }
 
+        b.champ.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_DONE) { suivant(); true } else false
+        }
+        b.btnMemeEmplacement.setOnClickListener {
+            emplCourant = dernierEmplacement
+            allerEtape(3)
+        }
         b.btnMoins.setOnClickListener { changerQuantite(-1) }
         b.btnPlus.setOnClickListener { changerQuantite(+1) }
-        b.btnValider.setOnClickListener { valider() }
         b.quantite.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
         }
+        b.btnRetour.setOnClickListener { if (etape > 1) allerEtape(etape - 1) }
+        b.btnSuivant.setOnClickListener { suivant() }
+        b.btnListe.setOnClickListener { afficherListe(true) }
+        b.compteur.setOnClickListener { lancerSynchro() }
 
+        // --- page liste
+        b.btnFermerListe.setOnClickListener { afficherListe(false) }
         b.liste.setOnItemClickListener { _, _, position, _ -> modifier(position) }
-        b.liste.setOnItemLongClickListener { _, _, position, _ ->
-            supprimer(position); true
-        }
+        b.liste.setOnItemLongClickListener { _, _, position, _ -> supprimer(position); true }
         b.btnPartager.setOnClickListener { partager() }
         b.btnNouveau.setOnClickListener { nouvelInventaire() }
         b.btnReglages.setOnClickListener { reglages() }
-        b.compteur.setOnClickListener { lancerSynchro() }
+        b.compteurListe.setOnClickListener { lancerSynchro() }
 
-        majStatut()
+        // Bouton « retour » d'Android : liste → scan, puis étape précédente
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    listeOuverte -> afficherListe(false)
+                    etape > 1 -> allerEtape(etape - 1)
+                    else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
+                }
+            }
+        })
+
+        rafraichirListe()
+        allerEtape(1)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
             demarrerCamera()
         else demandePermission.launch(Manifest.permission.CAMERA)
     }
+
+    // ---------- Etapes ----------
+
+    private fun allerEtape(n: Int) {
+        etape = n
+        demandeLecture = false
+        ignorerAvant = SystemClock.elapsedRealtime() + 900 // évite de relire le code de l'étape précédente
+
+        when (n) {
+            1 -> {
+                b.titreEtape.text = "① Scanner l'article"
+                b.champLayout.hint = "Référence de l'article"
+                b.champ.setText(refCourante)
+                modeTexte = modeTexteArticle
+            }
+            2 -> {
+                b.titreEtape.text = "② Scanner l'emplacement"
+                b.champLayout.hint = "Emplacement (rayon, étagère…)"
+                b.champ.setText(emplCourant)
+                modeTexte = modeTexteEmplacement
+            }
+            3 -> {
+                b.titreEtape.text = "③ Quantité"
+                b.quantite.setText("1")
+                majRecap()
+            }
+        }
+        if (n < 3) b.groupeMode.check(if (modeTexte) b.btnModeTexte.id else b.btnModeCode.id)
+        enPause = (n == 3)
+
+        val scan = if (n < 3) View.VISIBLE else View.GONE
+        b.groupeMode.visibility = scan
+        b.zoneChamp.visibility = scan
+        b.zoneQuantite.visibility = if (n == 3) View.VISIBLE else View.GONE
+        b.btnMemeEmplacement.visibility =
+            if (n == 2 && dernierEmplacement.isNotEmpty()) View.VISIBLE else View.GONE
+        b.btnMemeEmplacement.text = "↺ Même emplacement : $dernierEmplacement"
+        b.btnRetour.visibility = if (n == 1) View.GONE else View.VISIBLE
+        b.btnSuivant.text = if (n == 3) "✔ VALIDER" else "Suivant ›"
+
+        majEtapes()
+        majStatut()
+
+        if (n == 3) {
+            b.quantite.requestFocus()
+            b.quantite.selectAll()
+            b.quantite.postDelayed({
+                getSystemService(InputMethodManager::class.java)?.showSoftInput(b.quantite, InputMethodManager.SHOW_IMPLICIT)
+            }, 150)
+        } else {
+            b.champ.clearFocus()
+            cacherClavier()
+        }
+    }
+
+    private fun suivant() {
+        when (etape) {
+            1 -> {
+                val v = b.champ.text?.toString()?.trim().orEmpty()
+                if (v.isEmpty()) {
+                    Toast.makeText(this, "Scannez ou tapez la référence de l'article", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (v != refCourante) sourceRef = "manuel"
+                refCourante = v
+                allerEtape(2)
+            }
+            2 -> {
+                emplCourant = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
+                allerEtape(3)
+            }
+            3 -> valider()
+        }
+    }
+
+    /** Une valeur vient d'être lue par la caméra (code-barres ou texte). */
+    private fun valeurLue(valeur: String, source: String) {
+        signaler()
+        when (etape) {
+            1 -> { refCourante = valeur; sourceRef = source; allerEtape(2) }
+            2 -> { emplCourant = valeur; allerEtape(3) }
+        }
+    }
+
+    private fun majEtapes() {
+        fun bloc(num: Int, libelle: String, valeur: String): String {
+            val texte = if (num < etape && valeur.isNotEmpty()) "✓ ${html(valeur)}" else libelle
+            return when {
+                num == etape -> "<b><font color='#1F5FAD'>$texte</font></b>"
+                num < etape -> "<font color='#2E7D32'>$texte</font>"
+                else -> "<font color='#9E9E9E'>$texte</font>"
+            }
+        }
+        val empl = if (etape > 2 && emplCourant.isEmpty()) "sans" else emplCourant
+        b.etapes.text = HtmlCompat.fromHtml(
+            bloc(1, "Article", refCourante) + " &nbsp;›&nbsp; " +
+                bloc(2, "Emplacement", empl) + " &nbsp;›&nbsp; " +
+                bloc(3, "Quantité", ""),
+            HtmlCompat.FROM_HTML_MODE_LEGACY
+        )
+    }
+
+    private fun majRecap() {
+        val dejaTotal = entrees.filter { it.reference == refCourante }.sumOf { it.quantite }
+        val dejaIci = entrees.filter { it.reference == refCourante && it.emplacement == emplCourant }.sumOf { it.quantite }
+        val sb = StringBuilder()
+        sb.append("Article : <b>${html(refCourante)}</b><br>")
+        sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b>")
+        if (dejaTotal > 0) {
+            sb.append("<br><font color='#E07A1F'>Déjà compté : $dejaTotal")
+            if (dejaIci in 1 until dejaTotal) sb.append(" (dont $dejaIci ici)")
+            else if (dejaIci == dejaTotal) sb.append(" (ici)")
+            sb.append("</font>")
+        }
+        b.recap.text = HtmlCompat.fromHtml(sb.toString(), HtmlCompat.FROM_HTML_MODE_LEGACY)
+    }
+
+    private fun html(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     // ---------- Caméra ----------
 
@@ -156,12 +324,12 @@ class MainActivity : AppCompatActivity() {
         futur.addListener({
             val fournisseur = futur.get()
             val apercu = Preview.Builder().build().also { it.setSurfaceProvider(b.preview.surfaceProvider) }
-            val selecteurResolution = ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                    ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
-                ).build()
             val analyse = ImageAnalysis.Builder()
-                .setResolutionSelector(selecteurResolution)
+                .setResolutionSelector(
+                    ResolutionSelector.Builder().setResolutionStrategy(
+                        ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    ).build()
+                )
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analyse.setAnalyzer(cameraExecutor) { image -> analyser(image) }
@@ -196,18 +364,24 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.OptIn(ExperimentalGetImage::class)
     private fun analyser(proxy: ImageProxy) {
         val media = proxy.image
-        if (media == null || enPause || (modeTexte && !demandeLecture)) {
+        if (media == null || enPause || listeOuverte || SystemClock.elapsedRealtime() < ignorerAvant ||
+            (modeTexte && !demandeLecture)
+        ) {
             proxy.close(); return
         }
         val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
+        val etapeLecture = etape
 
         if (!modeTexte) {
             lecteurCodes.process(image)
                 .addOnSuccessListener { codes ->
-                    val valeur = codes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
-                    if (valeur != null && !enPause && !modeTexte) {
+                    val valeur = codes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim()
+                    // A l'étape 2, on ignore le code de l'article encore visible dans l'image
+                    if (valeur != null && !enPause && !modeTexte && etape == etapeLecture &&
+                        !(etape == 2 && valeur == refCourante)
+                    ) {
                         enPause = true
-                        referenceLue(valeur.trim(), "code")
+                        valeurLue(valeur, "code")
                     }
                 }
                 .addOnCompleteListener { proxy.close() }
@@ -218,11 +392,11 @@ class MainActivity : AppCompatActivity() {
                     val lignes = resultat.textBlocks
                         .flatMap { it.lines }
                         .map { it.text.trim() }
-                        .filter { it.length >= 3 }
+                        .filter { it.length >= 2 }
                         .distinct()
                         // les lignes contenant des chiffres (souvent les références) en premier
                         .sortedByDescending { l -> l.any { it.isDigit() } }
-                    choisirLigne(lignes)
+                    if (etape == etapeLecture) choisirLigne(lignes)
                 }
                 .addOnFailureListener { Toast.makeText(this, "Lecture impossible", Toast.LENGTH_SHORT).show() }
                 .addOnCompleteListener { proxy.close() }
@@ -230,8 +404,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun declencherLecture() {
+        if (etape == 3) return
         if (modeTexte) {
             b.statut.text = "Lecture du texte…"
+            ignorerAvant = 0
             demandeLecture = true
         } else {
             enPause = false
@@ -239,12 +415,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Les touches volume servent de gâchette (pratique avec des gants). */
+    /** Touches volume : gâchette aux étapes 1-2, quantité + / − à l'étape 3 (pratique avec des gants). */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            declencherLecture(); return true
+        if (!listeOuverte && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+            if (etape == 3) changerQuantite(if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) +1 else -1)
+            else declencherLecture()
+            return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun choisirLigne(lignes: List<String>) {
+        when {
+            lignes.isEmpty() -> {
+                Toast.makeText(this, "Aucun texte lu, rapprochez-vous", Toast.LENGTH_SHORT).show()
+                majStatut()
+            }
+            lignes.size == 1 -> valeurLue(lignes[0], "texte")
+            else -> AlertDialog.Builder(this)
+                .setTitle(if (etape == 1) "Quelle est la référence ?" else "Quel est l'emplacement ?")
+                .setItems(lignes.toTypedArray()) { _, i -> valeurLue(lignes[i], "texte") }
+                .setNegativeButton("Annuler") { _, _ -> majStatut() }
+                .show()
+        }
     }
 
     // ---------- Photos ----------
@@ -303,62 +496,51 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) { null }
     }
 
-    private fun choisirLigne(lignes: List<String>) {
-        when {
-            lignes.isEmpty() -> {
-                Toast.makeText(this, "Aucun texte lu, rapprochez-vous", Toast.LENGTH_SHORT).show()
-                majStatut()
-            }
-            lignes.size == 1 -> referenceLue(lignes[0], "texte")
-            else -> AlertDialog.Builder(this)
-                .setTitle("Quelle est la référence ?")
-                .setItems(lignes.toTypedArray()) { _, i -> referenceLue(lignes[i], "texte") }
-                .setNegativeButton("Annuler") { _, _ -> majStatut() }
-                .show()
-        }
-    }
-
-    private fun referenceLue(valeur: String, source: String) {
-        sourceReference = source
-        b.reference.setText(valeur)
-        signaler()
-        val total = entrees.filter { it.reference == valeur }.sumOf { it.quantite }
-        b.statut.text = if (total > 0) "Déjà compté : $total — tapez la quantité" else "Lu ✓ — tapez la quantité"
-        b.quantite.requestFocus()
-        b.quantite.selectAll()
-        val imm = getSystemService(InputMethodManager::class.java)
-        imm?.showSoftInput(b.quantite, InputMethodManager.SHOW_IMPLICIT)
-    }
-
-    // ---------- Saisie ----------
+    // ---------- Validation ----------
 
     private fun changerQuantite(delta: Int) {
         val q = (b.quantite.text?.toString()?.toIntOrNull() ?: 0) + delta
         b.quantite.setText(maxOf(0, q).toString())
+        b.quantite.setSelection(b.quantite.text?.length ?: 0)
     }
 
     private fun valider() {
-        val ref = b.reference.text?.toString()?.trim().orEmpty()
         val q = b.quantite.text?.toString()?.toIntOrNull()
-        if (ref.isEmpty()) { Toast.makeText(this, "Pas de référence", Toast.LENGTH_SHORT).show(); return }
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
+        if (refCourante.isEmpty()) { allerEtape(1); return }
 
-        val nouvelle = Entree(InventaireStore.maintenant(), ref, q, sourceReference)
+        val nouvelle = Entree(InventaireStore.maintenant(), refCourante, q, sourceRef, emplacement = emplCourant)
         store.ajouter(nouvelle)
         store.attacherPhotoEnAttente(nouvelle.id)
+        if (emplCourant.isNotEmpty()) {
+            dernierEmplacement = emplCourant
+            prefs.edit().putString(CLE_DERNIER_EMPL, emplCourant).apply()
+        }
+        Toast.makeText(this, "✔ ${nouvelle.reference} ×$q enregistré", Toast.LENGTH_SHORT).show()
+
+        refCourante = ""
+        emplCourant = ""
+        sourceRef = "manuel"
         rafraichirListe()
         lancerSynchro()
-
-        b.reference.setText("")
-        b.quantite.setText("1")
-        sourceReference = "manuel"
-        cacherClavier()
-        b.reference.clearFocus(); b.quantite.clearFocus()
-        enPause = false
-        majStatut()
+        allerEtape(1)
     }
 
-    /** Appui court sur une ligne : corriger la quantité ou la référence. */
+    // ---------- Page liste ----------
+
+    private fun afficherListe(ouvrir: Boolean) {
+        listeOuverte = ouvrir
+        cacherClavier()
+        b.pageListe.visibility = if (ouvrir) View.VISIBLE else View.GONE
+        b.pageScan.visibility = if (ouvrir) View.GONE else View.VISIBLE
+        if (ouvrir) rafraichirListe()
+        else {
+            ignorerAvant = SystemClock.elapsedRealtime() + 900
+            majStatut()
+        }
+    }
+
+    /** Appui court sur une ligne : corriger l'article, l'emplacement ou la quantité. */
     private fun modifier(position: Int) {
         val index = entrees.size - 1 - position
         if (index !in entrees.indices) return
@@ -368,7 +550,13 @@ class MainActivity : AppCompatActivity() {
 
         val champRef = EditText(this).apply {
             setText(e.reference)
-            hint = "Référence"
+            hint = "Référence de l'article"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            maxLines = 1
+        }
+        val champEmpl = EditText(this).apply {
+            setText(e.emplacement)
+            hint = "Emplacement"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             maxLines = 1
         }
@@ -379,7 +567,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 22f
             setSelectAllOnFocus(true)
         }
-        fun bouton(texte: String, delta: Int) = com.google.android.material.button.MaterialButton(this).apply {
+        fun bouton(texte: String, delta: Int) = MaterialButton(this).apply {
             text = texte
             textSize = 20f
             setOnClickListener {
@@ -398,6 +586,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(marge, marge / 2, marge, 0)
             addView(champRef)
+            addView(champEmpl)
             addView(ligneQte)
         }
         val fichierPhoto = store.photo(e.id)
@@ -407,12 +596,10 @@ class MainActivity : AppCompatActivity() {
                     setImageBitmap(bmp)
                     adjustViewBounds = true
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (220 * d).toInt()).apply { topMargin = marge / 2 })
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (200 * d).toInt()).apply { topMargin = marge / 2 })
             }
         }
-        val btnPhotoSaisie = com.google.android.material.button.MaterialButton(
-            this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle
-        ).apply {
+        val btnPhotoSaisie = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = if (fichierPhoto.exists()) "📷 Remplacer la photo" else "📷 Ajouter une photo"
             visibility = if (capture != null) View.VISIBLE else View.GONE
         }
@@ -420,17 +607,18 @@ class MainActivity : AppCompatActivity() {
 
         val dialogue = AlertDialog.Builder(this)
             .setTitle("Corriger la saisie")
-            .setMessage("Scannée le ${e.date}")
+            .setMessage("Saisie du ${e.date}")
             .setView(boite)
             .setPositiveButton("Enregistrer") { _, _ ->
                 val ref = champRef.text.toString().trim()
+                val empl = champEmpl.text.toString().trim()
                 val q = champQte.text.toString().toIntOrNull()
                 if (ref.isEmpty() || q == null) {
                     Toast.makeText(this, "Référence ou quantité invalide", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                if (ref != e.reference || q != e.quantite) {
-                    store.modifier(e.id, ref, q)
+                if (ref != e.reference || empl != e.emplacement || q != e.quantite) {
+                    store.modifier(e.id, ref, empl, q)
                     rafraichirListe()
                     lancerSynchro()
                 }
@@ -441,7 +629,7 @@ class MainActivity : AppCompatActivity() {
         btnPhotoSaisie.setOnClickListener {
             dialogue.dismiss()
             photoPourId = e.id
-            majStatut()
+            afficherListe(false)
         }
         dialogue.show()
     }
@@ -452,7 +640,7 @@ class MainActivity : AppCompatActivity() {
         val e = entrees[index]
         AlertDialog.Builder(this)
             .setTitle("Supprimer cette saisie ?")
-            .setMessage("${e.reference}  ×${e.quantite}\n${e.date}")
+            .setMessage("${e.reference}  ×${e.quantite}" + (if (e.emplacement.isNotEmpty()) "  @ ${e.emplacement}" else "") + "\n${e.date}")
             .setPositiveButton("Supprimer") { _, _ ->
                 store.supprimer(e.id)
                 rafraichirListe()
@@ -466,9 +654,13 @@ class MainActivity : AppCompatActivity() {
         entrees = store.lire()
         adaptateur.clear()
         adaptateur.addAll(entrees.asReversed().map {
-            "${it.reference}   ×${it.quantite}   (${it.date.takeLast(8)})" + if (store.aPhoto(it.id)) "  📷" else ""
+            it.reference +
+                (if (it.emplacement.isNotEmpty()) "  @ ${it.emplacement}" else "") +
+                "   ×${it.quantite}   (${it.date.takeLast(8)})" +
+                (if (store.aPhoto(it.id)) "  📷" else "")
         })
         adaptateur.notifyDataSetChanged()
+
         val refs = entrees.map { it.reference }.distinct().size
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val nonEnvoyees = entrees.count { !it.envoye }
@@ -479,7 +671,10 @@ class MainActivity : AppCompatActivity() {
             etatSynchro.isNotEmpty() && etatSynchro != "OK" -> "Raspberry : ⚠ $nonEnvoyees en attente ($etatSynchro)"
             else -> "Raspberry : $nonEnvoyees en attente d'envoi…"
         }
-        b.compteur.text = "v$version — ${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs\n$ligneSynchro"
+        val resume = "${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.quantite }} pcs"
+        b.compteur.text = "v$version — $resume — $ligneSynchro"
+        b.compteurListe.text = "$resume\n$ligneSynchro"
+        b.btnListe.text = "Liste (${entrees.size})"
     }
 
     // ---------- Export ----------
@@ -489,7 +684,7 @@ class MainActivity : AppCompatActivity() {
         val fichiers = store.exporter()
         val uris = ArrayList<Uri>(fichiers.map { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) })
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = if (fichiers.size > 2) "*/*" else "text/csv"
+            type = if (fichiers.any { it.extension == "zip" }) "*/*" else "text/csv"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             putExtra(Intent.EXTRA_SUBJECT, "Inventaire ${InventaireStore.maintenant()}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -503,6 +698,8 @@ class MainActivity : AppCompatActivity() {
             .setMessage("L'inventaire en cours (${entrees.size} saisies) sera archivé dans le téléphone et la liste remise à zéro.\n\nPensez à le partager avant.")
             .setPositiveButton("Archiver et recommencer") { _, _ ->
                 store.archiver()
+                dernierEmplacement = ""
+                prefs.edit().remove(CLE_DERNIER_EMPL).apply()
                 rafraichirListe()
             }
             .setNegativeButton("Annuler", null)
@@ -537,7 +734,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun reglages() {
-        val prefs = getSharedPreferences("reglages", MODE_PRIVATE)
         val marge = (16 * resources.displayMetrics.density).toInt()
         val champUrl = EditText(this).apply {
             hint = "vide = automatique"
@@ -579,15 +775,17 @@ class MainActivity : AppCompatActivity() {
     // ---------- Divers ----------
 
     private fun majStatut() {
-        b.btnLire.visibility = if (modeTexte) View.VISIBLE else View.GONE
-        b.viseur.visibility = if (modeTexte) View.GONE else View.VISIBLE
-        val enAttente = store.photoEnAttente.exists()
-        b.btnPhoto.text = if (enAttente) "📷 ✓" else "📷 Photo"
+        val scan = etape < 3
+        b.btnLire.visibility = if (scan && modeTexte) View.VISIBLE else View.GONE
+        b.viseur.visibility = if (scan && !modeTexte) View.VISIBLE else View.GONE
+        b.btnPhoto.text = if (store.photoEnAttente.exists()) "📷 ✓" else "📷 Photo"
         b.statut.text = when {
             photoPourId != null -> "Visez le produit puis 📷 Photo (pour la saisie choisie)"
-            modeTexte -> "Cadrez la référence puis LIRE (ou touche volume)"
-            enPause -> "Code lu — validez, ou touchez l'image pour rescanner"
-            else -> "Visez un code-barres"
+            etape == 3 -> "Tapez la quantité (touches volume : + / −)"
+            etape == 1 && modeTexte -> "Cadrez la référence de l'article puis LIRE"
+            etape == 1 -> "Visez le code-barres de l'article"
+            modeTexte -> "Cadrez l'étiquette d'emplacement puis LIRE"
+            else -> "Visez l'étiquette de l'emplacement\n(ou tapez-la, ou Suivant si aucune)"
         }
     }
 
@@ -610,5 +808,11 @@ class MainActivity : AppCompatActivity() {
         lecteurTexte.close()
         bip?.release()
         synchroExecutor.shutdown()
+    }
+
+    companion object {
+        private const val CLE_DERNIER_EMPL = "dernier_emplacement"
+        private const val CLE_MODE_ARTICLE = "mode_texte_article"
+        private const val CLE_MODE_EMPL = "mode_texte_emplacement"
     }
 }

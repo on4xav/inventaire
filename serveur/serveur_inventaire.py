@@ -84,6 +84,10 @@ def initialiser():
         CREATE INDEX IF NOT EXISTS idx_saisies_inv ON saisies(inventaire, reference);
         """
     )
+    # Ajout de la colonne emplacement sur les bases créées avant cette version
+    colonnes = [r[1] for r in c.execute("PRAGMA table_info(saisies)")]
+    if "emplacement" not in colonnes:
+        c.execute("ALTER TABLE saisies ADD COLUMN emplacement TEXT NOT NULL DEFAULT ''")
     if c.execute("SELECT COUNT(*) FROM inventaires WHERE actif = 1").fetchone()[0] == 0:
         maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         c.execute(
@@ -124,10 +128,12 @@ def recevoir():
             continue
         # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
-            "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite",
-            (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil),
+            "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite, "
+            "emplacement = excluded.emplacement",
+            (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil,
+             str(s.get("emplacement", "")).strip()[:60]),
         )
         n += cur.rowcount
     db().commit()
@@ -203,6 +209,7 @@ PAGE = """<!doctype html>
  </div>
  <div class="boutons">
   <a href="{{ url_for('export', inv_id=inv.id, genre='totaux') }}">⬇ CSV totaux</a>
+  <a href="{{ url_for('export', inv_id=inv.id, genre='emplacements') }}" class="secondaire">⬇ CSV par emplacement</a>
   <a href="{{ url_for('export', inv_id=inv.id, genre='detail') }}" class="secondaire">⬇ CSV détail</a>
   {% if stats_photos %}<a href="{{ url_for('export_photos', inv_id=inv.id) }}" class="secondaire">⬇ Photos ({{ stats_photos }})</a>{% endif %}
   <form class="nouveau" method="post" action="{{ url_for('nouveau') }}"
@@ -218,8 +225,8 @@ PAGE = """<!doctype html>
    {% else %}<tr><td colspan="4">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div>
   <div><h3>Dernières saisies</h3>
-   <table><tr><th>Heure</th><th>Référence</th><th>Qté</th><th>Téléphone</th><th></th></tr>
-   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td class="n">{{ s.quantite }}</td><td>{{ s.appareil }}</td>
+   <table><tr><th>Heure</th><th>Référence</th><th>Emplacement</th><th>Qté</th><th>Téléphone</th><th></th></tr>
+   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td>{{ s.emplacement }}</td><td class="n">{{ s.quantite }}</td><td>{{ s.appareil }}</td>
      <td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td></tr>
    {% endfor %}
    </table></div>
@@ -283,7 +290,7 @@ def nouveau():
 @app.get("/export/<int:inv_id>/<genre>.csv")
 def export(inv_id, genre):
     inv = db().execute("SELECT * FROM inventaires WHERE id = ?", (inv_id,)).fetchone()
-    if inv is None or genre not in ("totaux", "detail"):
+    if inv is None or genre not in ("totaux", "detail", "emplacements"):
         return "Introuvable", 404
     sortie = io.StringIO()
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
@@ -294,11 +301,18 @@ def export(inv_id, genre):
             "GROUP BY reference ORDER BY reference", (inv_id,)
         ):
             w.writerow(list(r))
+    elif genre == "emplacements":
+        w.writerow(["emplacement", "reference", "quantite"])
+        for r in db().execute(
+            "SELECT emplacement, reference, SUM(quantite) FROM saisies WHERE inventaire = ? "
+            "GROUP BY emplacement, reference ORDER BY emplacement, reference", (inv_id,)
+        ):
+            w.writerow(list(r))
     else:
-        w.writerow(["date", "reference", "quantite", "source", "telephone", "recu", "photo"])
+        w.writerow(["date", "reference", "emplacement", "quantite", "source", "telephone", "recu", "photo"])
         avec_photo = ids_avec_photo()
         for r in db().execute(
-            "SELECT date, reference, quantite, source, appareil, recu, id FROM saisies "
+            "SELECT date, reference, emplacement, quantite, source, appareil, recu, id FROM saisies "
             "WHERE inventaire = ? ORDER BY date", (inv_id,)
         ):
             ligne = list(r)

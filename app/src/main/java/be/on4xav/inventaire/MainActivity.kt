@@ -1373,6 +1373,10 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 synchroEnCours = false
                 etatSynchro = r.message
+                // la liste d'emplacements ou un renommage a pu venir du serveur
+                dernierEmplacement = prefs.getString(CLE_DERNIER_EMPL, "").orEmpty()
+                if (page == Page.EMPLACEMENTS) rafraichirEmplacements()
+                if (page == Page.SCAN && etape == 1 && !b.champ.isPopupShowing) suggestions.remplacer(emplacementsConnus())
                 rafraichirListe()
             }
         }

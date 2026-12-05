@@ -152,6 +152,12 @@ def initialiser():
     )
     # Liste des catégories (alimente les menus déroulants)
     c.execute("CREATE TABLE IF NOT EXISTS categories (nom TEXT PRIMARY KEY COLLATE NOCASE)")
+    # Emplacements préparés (proposés sur les téléphones) + journal des renommages à leur transmettre
+    c.execute("CREATE TABLE IF NOT EXISTS emplacements (nom TEXT PRIMARY KEY COLLATE NOCASE)")
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS emplacements_renommages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ancien TEXT NOT NULL, nouveau TEXT NOT NULL)"""
+    )
     c.execute("INSERT OR IGNORE INTO categories (nom) SELECT DISTINCT categorie FROM saisies WHERE categorie != ''")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
@@ -173,6 +179,15 @@ def initialiser():
         )
     c.commit()
     c.close()
+
+
+def cle_naturelle(s):
+    """Tri naturel : A-2 avant A-10."""
+    return [(0, int(m), "") if m.isdigit() else (1, 0, m) for m in re.findall(r"\d+|\D+", s.lower())]
+
+
+def liste_emplacements():
+    return sorted((r[0] for r in db().execute("SELECT nom FROM emplacements")), key=cle_naturelle)
 
 
 def liste_categories():
@@ -301,7 +316,28 @@ def api_articles():
         "SELECT * FROM articles WHERE modifie > ? ORDER BY modifie", (depuis,)
     ).fetchall()
     version = db().execute("SELECT COALESCE(MAX(modifie), 0) FROM articles").fetchone()[0]
-    return jsonify(version=version, articles=[dict(r) for r in lignes], categories=liste_categories())
+    try:
+        depuis_ren = int(request.args.get("renommages_depuis", "0"))
+    except ValueError:
+        depuis_ren = 0
+    renommages = [dict(r) for r in db().execute(
+        "SELECT id, ancien, nouveau FROM emplacements_renommages WHERE id > ? ORDER BY id", (depuis_ren,))]
+    return jsonify(version=version, articles=[dict(r) for r in lignes], categories=liste_categories(),
+                   emplacements=liste_emplacements(), renommages=renommages)
+
+
+@app.post("/api/emplacements")
+def api_emplacements():
+    """Le téléphone envoie les emplacements qu'il a ajoutés / supprimés ; réponse : la liste complète."""
+    d = request.get_json(force=True, silent=True) or {}
+    for nom in d.get("suppressions", []):
+        db().execute("DELETE FROM emplacements WHERE nom = ?", (str(nom).strip(),))
+    for nom in d.get("ajouts", []):
+        n = str(nom).strip()[:60]
+        if n:
+            db().execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (n,))
+    db().commit()
+    return jsonify(ok=True, emplacements=liste_emplacements())
 
 
 @app.delete("/api/saisies/<ident>")
@@ -670,7 +706,15 @@ PAGE_ARTICLE = """
   <label>Prix par pièce (€)</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
-  <label>Emplacement habituel</label><input name="emplacement" value="{{ a.emplacement }}">
+  <label>Emplacement habituel</label>
+  <div class="ligne-cat">
+   <select name="emplacement" style="min-width:240px">
+    <option value="" {% if not a.emplacement %}selected{% endif %}>(aucun)</option>
+    {% for e in emplacements %}<option value="{{ e }}" {% if a.emplacement == e %}selected{% endif %}>{{ e }}</option>{% endfor %}
+    {% if a.emplacement and a.emplacement not in emplacements %}<option value="{{ a.emplacement }}" selected>{{ a.emplacement }}</option>{% endif %}
+   </select>
+   <a class="lien" href="/emplacements">Gérer les emplacements</a>
+  </div>
   <button>Enregistrer</button>
   <p class="nom">La catégorie et le prix sont aussi appliqués aux saisies de l'inventaire en cours.
    Les téléphones récupèrent la fiche automatiquement.</p>
@@ -764,8 +808,132 @@ def article(ref):
     titre = f"Article {ref}" if ref else "Nouvel article"
     return render_template_string(
         entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
-        categories=categories, saisies=saisies, erreur=erreur, euros=euros,
+        categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
     )
+
+
+# ---------------------------------------------------------------- gestion des emplacements
+
+PAGE_EMPLACEMENTS = """
+ <p><a class="lien" href="/maintenance">‹ Retour à la maintenance</a></p>
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ <div class="cartes" style="margin-bottom:16px">
+  <div class="carte-maint">
+   <h3>Ajouter</h3>
+   <p class="nom">Un emplacement par ligne (vous pouvez en coller plusieurs d'un coup).</p>
+   <form method="post" action="/emplacements/ajouter">
+    <textarea name="noms" rows="4" style="width:100%;box-sizing:border-box;font-size:15px;padding:6px;border:1px solid #b9c4d2;border-radius:6px"
+      placeholder="A-1&#10;A-2&#10;Réserve"></textarea>
+    <button class="petit plein" style="margin-top:6px">+ Ajouter</button>
+   </form>
+  </div>
+  <div class="carte-maint">
+   <h3>Créer une série</h3>
+   <p class="nom">Exemple : début « A- », de 1 à 20 → A-1, A-2 … A-20.</p>
+   <form method="post" action="/emplacements/serie" class="ligne-cat">
+    <input name="prefixe" placeholder="Début (ex. A-)" style="width:120px">
+    <input name="de" type="number" min="0" placeholder="De" style="width:70px" required>
+    <input name="a" type="number" min="0" placeholder="À" style="width:70px" required>
+    <label style="font-size:14px"><input type="checkbox" name="zeros"> 01, 02…</label>
+    <button class="petit plein">Créer</button>
+   </form>
+  </div>
+ </div>
+ <table><tr><th>Emplacement</th><th>Saisies (inventaire en cours)</th><th>Articles rangés ici</th><th>Renommer</th><th></th></tr>
+ {% for e in liste %}<tr>
+  <td><b>{{ e.nom }}</b></td><td class="n">{{ e.saisies }}</td><td class="n">{{ e.articles }}</td>
+  <td><form method="post" action="/emplacements/renommer" class="ligne-cat">
+    <input type="hidden" name="ancien" value="{{ e.nom }}">
+    <input name="nouveau" value="{{ e.nom }}" required maxlength="60" style="width:150px">
+    <button class="petit">Renommer</button></form></td>
+  <td><form method="post" action="/emplacements/supprimer" onsubmit="return confirm(this.dataset.msg);"
+       data-msg="Retirer « {{ e.nom }} » de la liste ?&#10;Les saisies déjà faites à cet emplacement ne changent pas.">
+    <input type="hidden" name="nom" value="{{ e.nom }}"><button class="petit rouge">Supprimer</button></form></td>
+ </tr>{% else %}<tr><td colspan="5">Aucun emplacement défini : ajoutez-en ci-dessus.</td></tr>{% endfor %}
+ </table>
+ {% if hors_liste %}<p class="nom">Emplacements utilisés dans l'inventaire en cours mais absents de la liste :
+  {{ hors_liste|join(", ") }}.
+  <form method="post" action="/emplacements/ajouter" style="display:inline">
+   <input type="hidden" name="noms" value="{{ hors_liste|join('\n') }}"><button class="petit">Les ajouter à la liste</button></form></p>{% endif %}
+ <p class="nom">Les téléphones récupèrent cette liste automatiquement. Renommer un emplacement met aussi à jour
+  les saisies de l'inventaire en cours et les fiches articles.</p>
+</main></body></html>"""
+
+
+@app.get("/emplacements")
+def emplacements():
+    inv = inventaire_actif()
+    noms = liste_emplacements()
+    saisies = {r[0]: r[1] for r in db().execute(
+        "SELECT emplacement, COUNT(*) FROM saisies WHERE inventaire = ? GROUP BY emplacement", (inv["id"],))}
+    articles = {r[0]: r[1] for r in db().execute(
+        "SELECT emplacement, COUNT(*) FROM articles WHERE emplacement != '' GROUP BY emplacement")}
+    connus = {n.lower() for n in noms}
+    hors_liste = sorted((e for e in saisies if e and e.lower() not in connus), key=cle_naturelle)
+    liste = [{"nom": n, "saisies": saisies.get(n, 0), "articles": articles.get(n, 0)} for n in noms]
+    return render_template_string(
+        entete("Emplacements", "maintenance") + PAGE_EMPLACEMENTS, liste=liste, hors_liste=hors_liste,
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
+    )
+
+
+def ajouter_emplacements(noms):
+    n = 0
+    for nom in noms:
+        nom = nom.strip()[:60]
+        if nom:
+            n += db().execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (nom,)).rowcount
+    db().commit()
+    return n
+
+
+@app.post("/emplacements/ajouter")
+def emplacements_ajouter():
+    n = ajouter_emplacements((request.form.get("noms") or "").splitlines())
+    return redirect(url_for("emplacements", ok=f"{n} emplacement(s) ajouté(s) ✓"))
+
+
+@app.post("/emplacements/serie")
+def emplacements_serie():
+    f = request.form
+    try:
+        de, a = int(f.get("de", "")), int(f.get("a", ""))
+        if a < de or a - de > 499:
+            raise ValueError
+    except ValueError:
+        return redirect(url_for("emplacements", err="Numéros invalides (500 emplacements maximum par série)."))
+    prefixe = f.get("prefixe") or ""
+    noms = [prefixe + (str(i).zfill(2) if f.get("zeros") else str(i)) for i in range(de, a + 1)]
+    n = ajouter_emplacements(noms)
+    return redirect(url_for("emplacements", ok=f"{n} emplacement(s) ajouté(s) : {noms[0]} … {noms[-1]} ✓"))
+
+
+@app.post("/emplacements/renommer")
+def emplacements_renommer():
+    ancien = request.form.get("ancien") or ""
+    nouveau = (request.form.get("nouveau") or "").strip()[:60]
+    if not nouveau:
+        return redirect(url_for("emplacements", err="Nom vide."))
+    if nouveau == ancien:
+        return redirect(url_for("emplacements"))
+    inv = inventaire_actif()
+    c = db()
+    c.execute("DELETE FROM emplacements WHERE nom = ?", (ancien,))
+    c.execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (nouveau,))
+    c.execute("UPDATE saisies SET emplacement = ? WHERE emplacement = ? AND inventaire = ?", (nouveau, ancien, inv["id"]))
+    c.execute("UPDATE articles SET emplacement = ?, modifie = ? WHERE emplacement = ?",
+              (nouveau, int(time.time() * 1000), ancien))
+    c.execute("INSERT INTO emplacements_renommages (ancien, nouveau) VALUES (?, ?)", (ancien, nouveau))
+    c.commit()
+    return redirect(url_for("emplacements", ok=f"« {ancien} » renommé en « {nouveau} » ✓"))
+
+
+@app.post("/emplacements/supprimer")
+def emplacements_supprimer():
+    nom = request.form.get("nom") or ""
+    db().execute("DELETE FROM emplacements WHERE nom = ?", (nom,))
+    db().commit()
+    return redirect(url_for("emplacements", ok=f"« {nom} » retiré de la liste ✓"))
 
 
 # ---------------------------------------------------------------- gestion des catégories
@@ -882,6 +1050,13 @@ PAGE_MAINTENANCE = """
       href="/maintenance/articles.csv">⬇ Exporter tous les articles ({{ nb_articles }})</a></p>
    <p class="nom">Astuce : exportez, complétez les prix dans Excel, puis réimportez le fichier.</p>
   </div>
+  <div class="carte-maint">
+   <h3>📍 Emplacements</h3>
+   <p class="nom">Liste des emplacements (rayons, étagères…) proposés sur les téléphones à l'étape ① de l'inventaire.</p>
+   <div class="apercu" style="height:auto;padding:14px;font-size:15px;color:#1d2733">
+    {{ nb_emplacements }} emplacement(s) défini(s)</div>
+   <a class="gros" style="display:inline-block;text-decoration:none;margin-top:4px" href="/emplacements">⚙ Configurer les emplacements</a>
+  </div>
   <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
  </div>
 </main></body></html>"""
@@ -894,6 +1069,7 @@ def maintenance():
         entete("Maintenance", "maintenance") + PAGE_MAINTENANCE,
         logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
         nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
+        nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 

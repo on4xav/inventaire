@@ -235,6 +235,61 @@ class InventaireStore(private val dossier: File) {
     // ---------- Emplacements préparés à l'avance ----------
 
     private val fichierEmplacements = File(dossier, "emplacements.txt")
+    // Changements faits sur le téléphone, à envoyer au serveur (qui tient la liste de référence)
+    private val fichierEmplAjouts = File(dossier, "emplacements_ajouts.txt")
+    private val fichierEmplSuppressions = File(dossier, "emplacements_suppressions.txt")
+    private val reperePremierEnvoi = File(dossier, "emplacements_synchro.ok")
+
+    private fun lireLignes(f: File) = if (f.exists()) f.readLines(Charsets.UTF_8).filter { it.isNotBlank() } else emptyList()
+    private fun ecrireLignes(f: File, l: List<String>) = f.writeText(l.distinct().joinToString("") { it + "\n" }, Charsets.UTF_8)
+
+    private fun noterAjout(nom: String) {
+        ecrireLignes(fichierEmplAjouts, lireLignes(fichierEmplAjouts) + nom)
+        ecrireLignes(fichierEmplSuppressions, lireLignes(fichierEmplSuppressions) - nom)
+    }
+
+    private fun noterSuppression(nom: String) {
+        ecrireLignes(fichierEmplSuppressions, lireLignes(fichierEmplSuppressions) + nom)
+        ecrireLignes(fichierEmplAjouts, lireLignes(fichierEmplAjouts) - nom)
+    }
+
+    /** (ajouts, suppressions) à envoyer ; la première fois, toute la liste du téléphone est envoyée. */
+    @Synchronized
+    fun emplacementsAEnvoyer(): Pair<List<String>, List<String>> {
+        val ajouts = if (reperePremierEnvoi.exists()) lireLignes(fichierEmplAjouts)
+        else (emplacements() + lireLignes(fichierEmplAjouts)).distinct()
+        return Pair(ajouts, lireLignes(fichierEmplSuppressions))
+    }
+
+    @Synchronized
+    fun emplacementsEnvoyes(ajouts: List<String>, suppressions: List<String>) {
+        ecrireLignes(fichierEmplAjouts, lireLignes(fichierEmplAjouts) - ajouts.toSet())
+        ecrireLignes(fichierEmplSuppressions, lireLignes(fichierEmplSuppressions) - suppressions.toSet())
+        reperePremierEnvoi.createNewFile()
+    }
+
+    /** Liste reçue du serveur : elle devient celle du téléphone (en gardant les changements pas encore envoyés). */
+    @Synchronized
+    fun appliquerEmplacementsServeur(serveur: List<String>) {
+        if (!reperePremierEnvoi.exists()) return // la liste du téléphone n'a pas encore été envoyée
+        val supprimes = lireLignes(fichierEmplSuppressions).toSet()
+        ecrireEmplacements((serveur + lireLignes(fichierEmplAjouts)).filter { it !in supprimes })
+    }
+
+    /** Renommages faits sur le serveur : reportés sur les saisies de l'inventaire en cours. */
+    @Synchronized
+    fun appliquerRenommagesEmplacements(renommages: List<Pair<String, String>>) {
+        if (renommages.isEmpty()) return
+        var liste = lire()
+        var change = false
+        for ((ancien, nouveau) in renommages) {
+            if (liste.any { it.emplacement == ancien }) {
+                liste = liste.map { if (it.emplacement == ancien) it.copy(emplacement = nouveau, envoye = false) else it }.toMutableList()
+                change = true
+            }
+        }
+        if (change) ecrireTout(liste)
+    }
 
     @Synchronized
     fun emplacements(): List<String> =
@@ -257,6 +312,7 @@ class InventaireStore(private val dossier: File) {
         val cles = existants.map { it.uppercase(Locale.FRANCE) }.toMutableSet()
         val nouveaux = noms.map { it.trim() }.filter { it.isNotEmpty() && cles.add(it.uppercase(Locale.FRANCE)) }
         if (nouveaux.isNotEmpty()) ecrireEmplacements(existants + nouveaux)
+        nouveaux.forEach { noterAjout(it) }
         return nouveaux.size
     }
 
@@ -264,6 +320,8 @@ class InventaireStore(private val dossier: File) {
     @Synchronized
     fun renommerEmplacement(ancien: String, nouveau: String) {
         ecrireEmplacements(emplacements().map { if (it == ancien) nouveau.trim() else it })
+        noterSuppression(ancien)
+        noterAjout(nouveau.trim())
         val liste = lire()
         if (liste.any { it.emplacement == ancien })
             ecrireTout(liste.map { if (it.emplacement == ancien) it.copy(emplacement = nouveau.trim(), envoye = false) else it })
@@ -273,6 +331,7 @@ class InventaireStore(private val dossier: File) {
     @Synchronized
     fun supprimerEmplacement(nom: String) {
         ecrireEmplacements(emplacements().filter { it != nom })
+        noterSuppression(nom)
     }
 
     /** Nom (désignation) d'un article s'il est connu. */

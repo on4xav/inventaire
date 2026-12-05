@@ -71,7 +71,9 @@ class Synchro(
                 if (code in 200..299) store.marquerPhotoEnvoyee(id)
                 else if (code != 404) return Resultat(false, "Erreur photo $code")
             }
-            // 4) les fiches articles modifiées sur le serveur (nom, catégorie, prix, conditionnement…)
+            // 4) les emplacements ajoutés / supprimés sur le téléphone
+            envoyerEmplacements(base)
+            // 5) les fiches articles, catégories et emplacements tenus à jour sur le serveur
             recupererArticles(base)
             Resultat(true, "OK")
         } catch (e: Exception) {
@@ -79,10 +81,20 @@ class Synchro(
         }
     }
 
+    private fun envoyerEmplacements(base: String) {
+        val (ajouts, suppressions) = store.emplacementsAEnvoyer()
+        val corps = JSONObject()
+            .put("ajouts", JSONArray(ajouts))
+            .put("suppressions", JSONArray(suppressions))
+            .toString()
+        if (requete("POST", "$base/api/emplacements", corps) in 200..299) store.emplacementsEnvoyes(ajouts, suppressions)
+    }
+
     /** Récupère les fiches modifiées depuis la dernière fois (un ancien serveur sans cette page est ignoré). */
     private fun recupererArticles(base: String) {
         val depuis = prefs.getLong(CLE_VERSION_ARTICLES, 0L)
-        val c = URL("$base/api/articles?depuis=$depuis").openConnection() as HttpURLConnection
+        val depuisRen = prefs.getLong(CLE_VERSION_RENOMMAGES, 0L)
+        val c = URL("$base/api/articles?depuis=$depuis&renommages_depuis=$depuisRen").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 3000
             c.readTimeout = 10000
@@ -103,6 +115,18 @@ class Synchro(
             if (fiches.isNotEmpty()) store.appliquerFichesServeur(fiches.toMap())
             json.optJSONArray("categories")?.let { cats ->
                 store.synchroniserCategories((0 until cats.length()).map { cats.optString(it) })
+            }
+            json.optJSONArray("renommages")?.let { r ->
+                val liste = (0 until r.length()).map { r.getJSONObject(it) }
+                store.appliquerRenommagesEmplacements(liste.map { it.optString("ancien") to it.optString("nouveau") })
+                liste.forEach { ren ->
+                    if (prefs.getString(CLE_DERNIER_EMPL, "") == ren.optString("ancien"))
+                        prefs.edit().putString(CLE_DERNIER_EMPL, ren.optString("nouveau")).apply()
+                }
+                liste.maxOfOrNull { it.optLong("id") }?.let { prefs.edit().putLong(CLE_VERSION_RENOMMAGES, it).apply() }
+            }
+            json.optJSONArray("emplacements")?.let { e ->
+                store.appliquerEmplacementsServeur((0 until e.length()).map { e.optString(it) })
             }
             prefs.edit().putLong(CLE_VERSION_ARTICLES, json.optLong("version", depuis)).apply()
         } finally {
@@ -148,5 +172,7 @@ class Synchro(
         const val CLE_URL = "url_raspberry"
         const val CLE_APPAREIL = "nom_appareil"
         const val CLE_VERSION_ARTICLES = "version_articles"
+        const val CLE_VERSION_RENOMMAGES = "version_renommages"
+        const val CLE_DERNIER_EMPL = "dernier_emplacement" // même clé que dans MainActivity
     }
 }

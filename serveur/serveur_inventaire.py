@@ -197,7 +197,8 @@ def liste_categories():
 def menu(actif):
     """Barre de boutons commune à toutes les pages."""
     entrees = [("accueil", "/", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
-               ("categories", "/categories", "🗂️", "Catégories"), ("maj", "/maj", "🔄", "Mise à jour"),
+               ("categories", "/categories", "🗂️", "Catégories"),
+               ("emplacements", "/emplacements", "📍", "Emplacements"), ("maj", "/maj", "🔄", "Mise à jour"),
                ("maintenance", "/maintenance", "🛠️", "Maintenance")]
     html = ['<nav class="menu">']
     for cle, lien, icone, libelle in entrees:
@@ -815,7 +816,6 @@ def article(ref):
 # ---------------------------------------------------------------- gestion des emplacements
 
 PAGE_EMPLACEMENTS = """
- <p><a class="lien" href="/maintenance">‹ Retour à la maintenance</a></p>
  {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
  <div class="cartes" style="margin-bottom:16px">
   <div class="carte-maint">
@@ -872,7 +872,7 @@ def emplacements():
     hors_liste = sorted((e for e in saisies if e and e.lower() not in connus), key=cle_naturelle)
     liste = [{"nom": n, "saisies": saisies.get(n, 0), "articles": articles.get(n, 0)} for n in noms]
     return render_template_string(
-        entete("Emplacements", "maintenance") + PAGE_EMPLACEMENTS, liste=liste, hors_liste=hors_liste,
+        entete("Emplacements", "emplacements") + PAGE_EMPLACEMENTS, liste=liste, hors_liste=hors_liste,
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 

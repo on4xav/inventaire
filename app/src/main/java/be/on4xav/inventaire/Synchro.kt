@@ -101,6 +101,9 @@ class Synchro(
                 )
             }.filter { it.first.isNotBlank() }
             if (fiches.isNotEmpty()) store.appliquerFichesServeur(fiches.toMap())
+            json.optJSONArray("categories")?.let { cats ->
+                store.synchroniserCategories((0 until cats.length()).map { cats.optString(it) })
+            }
             prefs.edit().putLong(CLE_VERSION_ARTICLES, json.optLong("version", depuis)).apply()
         } finally {
             c.disconnect()

@@ -143,6 +143,9 @@ def initialiser():
             modifie          INTEGER NOT NULL DEFAULT 0  -- horodatage (ms) de la dernière modification
         )"""
     )
+    # Liste des catégories (alimente les menus déroulants)
+    c.execute("CREATE TABLE IF NOT EXISTS categories (nom TEXT PRIMARY KEY COLLATE NOCASE)")
+    c.execute("INSERT OR IGNORE INTO categories (nom) SELECT DISTINCT categorie FROM saisies WHERE categorie != ''")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -154,6 +157,7 @@ def initialiser():
                 "INSERT OR IGNORE INTO articles (reference, categorie, prix, par_carton, cartons_par_gros, modifie) "
                 "VALUES (?, ?, ?, ?, ?, ?)", (r[0], r[1] or "", r[2] or 0, r[3] or 0, r[4] or 0, maintenant_ms)
             )
+    c.execute("INSERT OR IGNORE INTO categories (nom) SELECT DISTINCT categorie FROM articles WHERE categorie != ''")
     if c.execute("SELECT COUNT(*) FROM inventaires WHERE actif = 1").fetchone()[0] == 0:
         maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         c.execute(
@@ -162,6 +166,23 @@ def initialiser():
         )
     c.commit()
     c.close()
+
+
+def liste_categories():
+    return [r[0] for r in db().execute("SELECT nom FROM categories ORDER BY nom COLLATE NOCASE")]
+
+
+def menu(actif):
+    """Barre de boutons commune à toutes les pages."""
+    entrees = [("accueil", "/", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
+               ("categories", "/categories", "🗂️", "Catégories"), ("maj", "/maj", "🔄", "Mise à jour")]
+    html = ['<nav class="menu">']
+    for cle, lien, icone, libelle in entrees:
+        pastille = '<span class="pastille"></span>' if cle == "maj" and _maj["retard"] else ""
+        html.append(f'<a href="{lien}" class="{"actif" if cle == actif else ""}">'
+                    f'<span class="icone">{icone}</span>{libelle}{pastille}</a>')
+    html.append("</nav>")
+    return "".join(html)
 
 
 def inventaire_actif():
@@ -213,6 +234,8 @@ def recevoir():
         )
         n += cur.rowcount
         maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros)
+        if categorie:
+            db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
     db().commit()
     return jsonify(ok=True, recues=n)
 
@@ -253,7 +276,7 @@ def api_articles():
         "SELECT * FROM articles WHERE modifie > ? ORDER BY modifie", (depuis,)
     ).fetchall()
     version = db().execute("SELECT COALESCE(MAX(modifie), 0) FROM articles").fetchone()[0]
-    return jsonify(version=version, articles=[dict(r) for r in lignes])
+    return jsonify(version=version, articles=[dict(r) for r in lignes], categories=liste_categories())
 
 
 @app.delete("/api/saisies/<ident>")
@@ -315,12 +338,28 @@ PAGE = """<!doctype html>
  form.nouveau{display:inline}
  img.mini{height:42px;width:56px;object-fit:cover;border-radius:4px;vertical-align:middle}
  form.filtre{margin-bottom:12px;font-size:15px} form.filtre select{font-size:15px;padding:4px}
- header nav{margin-top:6px;font-size:15px} header nav a{color:#fff;font-weight:600}
+ .menu{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+ .menu a{position:relative;display:inline-flex;align-items:center;gap:7px;padding:9px 16px;border-radius:999px;
+   background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);color:#fff;text-decoration:none;
+   font-weight:600;font-size:15px;transition:background .15s}
+ .menu a:hover{background:rgba(255,255,255,.28)}
+ .menu a.actif{background:#fff;color:#1F5FAD;border-color:#fff;box-shadow:0 2px 6px #0003}
+ .menu .icone{font-size:17px;line-height:1}
+ .menu .pastille{position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;
+   background:#FF9800;border:2px solid #1F5FAD}
+ header{padding-bottom:14px}
+ select{font-size:15px;padding:6px 8px;border:1px solid #b9c4d2;border-radius:6px;background:#fff}
+ .ligne-cat{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+ .ligne-cat input{font-size:15px;padding:6px;border:1px solid #b9c4d2;border-radius:6px}
+ .petit{padding:6px 11px;font-size:14px;border-radius:6px;border:1px solid #1F5FAD;background:#fff;color:#1F5FAD;cursor:pointer}
+ .petit.rouge{border-color:#C62828;color:#C62828}
+ .petit.plein{background:#1F5FAD;color:#fff}
  .bandeau{background:#FFF3CD;border-bottom:1px solid #E0C36A;padding:10px 18px;font-size:15px}
  .bandeau a{font-weight:600;color:#1F5FAD}
  .nom{color:#5c6b7a;font-size:13px} a.lien{color:#1F5FAD;text-decoration:none;font-weight:600}
  form.fiche label{display:block;margin:10px 0 3px;font-weight:600;font-size:14px}
  form.fiche input,form.fiche select{font-size:16px;padding:7px;width:100%;max-width:420px;box-sizing:border-box}
+ form.fiche > button{display:block}
  form.fiche button,.gros{margin-top:16px;padding:10px 18px;font-size:16px;border-radius:6px;border:0;
    background:#1F5FAD;color:#fff;cursor:pointer}
  .ok{background:#E3F4E6;border:1px solid #9CCFA6;padding:10px 14px;border-radius:6px;margin-bottom:12px}
@@ -328,7 +367,7 @@ PAGE = """<!doctype html>
  pre{background:#1d2733;color:#e9eef6;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
 </style></head><body>
 <header><h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small>
- <nav><a href="{{ url_for('accueil') }}">Inventaire</a> · <a href="{{ url_for('articles') }}">Articles</a> · <a href="{{ url_for('page_maj') }}">Mise à jour</a></nav></header>
+ {{ menu|safe }}</header>
 {% if maj.retard %}<div class="bandeau">🔄 Une mise à jour du serveur est disponible ({{ maj.retard }} modification(s)).
  <a href="{{ url_for('page_maj') }}">Voir / installer</a></div>{% endif %}
 <main>
@@ -420,9 +459,7 @@ def accueil():
         f"FROM saisies WHERE {where} GROUP BY categorie ORDER BY categorie = '', categorie",
         params,
     ).fetchall()
-    categories = [r[0] for r in db().execute(
-        "SELECT DISTINCT categorie FROM saisies WHERE inventaire = ? ORDER BY categorie = '', categorie", (inv["id"],)
-    )]
+    categories = liste_categories() + [""]
     dernieres = db().execute(
         f"SELECT * FROM saisies WHERE {where} ORDER BY recu DESC, date DESC LIMIT 30", params
     ).fetchall()
@@ -441,7 +478,7 @@ def accueil():
         avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
         cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
         noms={r[0]: r[1] for r in db().execute("SELECT reference, nom FROM articles WHERE nom != ''")},
-        maj=etat_maj(),
+        maj=etat_maj(), menu=menu("accueil"),
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -550,8 +587,12 @@ ENTETE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{titre}</title>""" + \
     PAGE[PAGE.index("<style>"):PAGE.index("</style>") + 8] + """</head><body>
 <header><h1>{titre}</h1>
- <nav><a href="/">Inventaire</a> · <a href="/articles">Articles</a> · <a href="/maj">Mise à jour</a></nav></header>
+ {nav}</header>
 <main>"""
+
+def entete(titre, actif):
+    return ENTETE.replace("{titre}", titre).replace("{nav}", menu(actif))
+
 
 PAGE_ARTICLES = """
  {% if message %}<div class="ok">{{ message }}</div>{% endif %}
@@ -581,8 +622,14 @@ PAGE_ARTICLE = """
   {% else %}<input name="reference" value="{{ saisie.reference or '' }}" required autofocus>{% endif %}
   <label>Nom / désignation</label><input name="nom" value="{{ a.nom }}">
   <label>Catégorie</label>
-  <input name="categorie" value="{{ a.categorie }}" list="liste-categories" placeholder="(aucune)">
-  <datalist id="liste-categories">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist>
+  <div class="ligne-cat">
+   <select name="categorie" style="min-width:240px">
+    <option value="" {% if not a.categorie %}selected{% endif %}>(aucune)</option>
+    {% for c in categories %}<option value="{{ c }}" {% if a.categorie == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+    {% if a.categorie and a.categorie not in categories %}<option value="{{ a.categorie }}" selected>{{ a.categorie }}</option>{% endif %}
+   </select>
+   <a class="lien" href="/categories">Gérer les catégories</a>
+  </div>
   <label>Prix par pièce (€)</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
@@ -617,10 +664,9 @@ def articles():
         sql += " AND (a.reference LIKE ? OR a.nom LIKE ?)"
         params += [f"%{q}%", f"%{q}%"]
     liste = db().execute(sql + " ORDER BY a.reference", params).fetchall()
-    categories = [r[0] for r in db().execute(
-        "SELECT DISTINCT categorie FROM articles ORDER BY categorie = '', categorie")]
+    categories = liste_categories() + [""]
     return render_template_string(
-        ENTETE.replace("{titre}", "Articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
+        entete("Articles", "articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
         categories=categories, euros=euros, message=request.args.get("ok"),
     )
 
@@ -629,8 +675,7 @@ def articles():
 @app.route("/article/<path:ref>", methods=["GET", "POST"])
 def article(ref):
     inv = inventaire_actif()
-    categories = [r[0] for r in db().execute(
-        "SELECT DISTINCT categorie FROM articles WHERE categorie != '' ORDER BY categorie")]
+    categories = liste_categories()
     a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone() if ref else None
     if ref and a is None:
         return "Article introuvable", 404
@@ -652,6 +697,8 @@ def article(ref):
             erreur = f"L'article {reference} existe déjà."
         if erreur is None:
             categorie = (f.get("categorie") or "").strip()[:60]
+            if categorie:
+                db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
             valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), par_carton, par_gros,
                        (f.get("emplacement") or "").strip()[:60], int(time.time() * 1000))
             if ref:
@@ -679,9 +726,94 @@ def article(ref):
     ).fetchall() if ref else []
     titre = f"Article {ref}" if ref else "Nouvel article"
     return render_template_string(
-        ENTETE.replace("{titre}", titre) + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
+        entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros,
     )
+
+
+# ---------------------------------------------------------------- gestion des catégories
+
+PAGE_CATEGORIES = """
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ <form method="post" action="/categories/ajouter" class="ligne-cat" style="margin-bottom:16px">
+  <input name="nom" placeholder="Nouvelle catégorie" required maxlength="60" style="min-width:240px">
+  <button class="petit plein">+ Ajouter</button>
+ </form>
+ <table><tr><th>Catégorie</th><th>Articles</th><th>Pièces comptées</th><th>Valeur</th><th>Renommer</th><th></th></tr>
+ {% for c in liste %}<tr>
+  <td><b>{{ c.nom }}</b><br><a class="lien" href="/articles?categorie={{ c.nom|urlencode }}" style="font-size:13px">voir les articles</a></td>
+  <td class="n">{{ c.articles }}</td><td class="n">{{ c.pieces or 0 }}</td><td class="n">{{ euros(c.valeur) }}</td>
+  <td><form method="post" action="/categories/renommer" class="ligne-cat">
+    <input type="hidden" name="ancien" value="{{ c.nom }}">
+    <input name="nouveau" value="{{ c.nom }}" required maxlength="60" style="width:170px">
+    <button class="petit">Renommer</button></form></td>
+  <td><form method="post" action="/categories/supprimer" onsubmit="return confirm(this.dataset.msg);"
+       data-msg="Supprimer la catégorie « {{ c.nom }} » ?&#10;Ses {{ c.articles }} article(s) deviendront « sans catégorie ». Aucune saisie n'est supprimée.">
+    <input type="hidden" name="nom" value="{{ c.nom }}"><button class="petit rouge">Supprimer</button></form></td>
+ </tr>{% else %}<tr><td colspan="6">Aucune catégorie pour l'instant : ajoutez-en une ci-dessus.</td></tr>{% endfor %}
+ </table>
+ <p class="nom">Ces catégories alimentent les menus déroulants (fiches articles, filtres) et sont envoyées aux téléphones.
+  Renommer ou supprimer une catégorie met à jour les fiches articles et les saisies.</p>
+</main></body></html>"""
+
+
+@app.get("/categories")
+def categories():
+    inv = inventaire_actif()
+    liste = db().execute(
+        f"""SELECT c.nom,
+               (SELECT COUNT(*) FROM articles a WHERE a.categorie = c.nom) articles,
+               (SELECT {PIECES} FROM saisies s WHERE s.categorie = c.nom AND s.inventaire = ?) pieces,
+               (SELECT {VALEUR} FROM saisies s WHERE s.categorie = c.nom AND s.inventaire = ?) valeur
+            FROM categories c ORDER BY c.nom COLLATE NOCASE""", (inv["id"], inv["id"])
+    ).fetchall()
+    return render_template_string(
+        entete("Catégories", "categories") + PAGE_CATEGORIES, liste=liste, euros=euros,
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
+    )
+
+
+@app.post("/categories/ajouter")
+def categorie_ajouter():
+    nom = (request.form.get("nom") or "").strip()[:60]
+    if not nom:
+        return redirect(url_for("categories", err="Nom vide."))
+    cur = db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (nom,))
+    db().commit()
+    if cur.rowcount == 0:
+        return redirect(url_for("categories", err=f"La catégorie « {nom} » existe déjà."))
+    return redirect(url_for("categories", ok=f"Catégorie « {nom} » ajoutée ✓"))
+
+
+@app.post("/categories/renommer")
+def categorie_renommer():
+    ancien = request.form.get("ancien") or ""
+    nouveau = (request.form.get("nouveau") or "").strip()[:60]
+    if not nouveau:
+        return redirect(url_for("categories", err="Nom vide."))
+    if nouveau == ancien:
+        return redirect(url_for("categories"))
+    maintenant_ms = int(time.time() * 1000)
+    c = db()
+    c.execute("UPDATE articles SET categorie = ?, modifie = ? WHERE categorie = ?", (nouveau, maintenant_ms, ancien))
+    c.execute("UPDATE saisies SET categorie = ? WHERE categorie = ?", (nouveau, ancien))
+    c.execute("DELETE FROM categories WHERE nom = ?", (ancien,))
+    c.execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (nouveau,))  # si elle existe : fusion
+    c.commit()
+    return redirect(url_for("categories", ok=f"« {ancien} » renommée en « {nouveau} » ✓"))
+
+
+@app.post("/categories/supprimer")
+def categorie_supprimer():
+    nom = request.form.get("nom") or ""
+    inv = inventaire_actif()
+    maintenant_ms = int(time.time() * 1000)
+    c = db()
+    c.execute("UPDATE articles SET categorie = '', modifie = ? WHERE categorie = ?", (maintenant_ms, nom))
+    c.execute("UPDATE saisies SET categorie = '' WHERE categorie = ? AND inventaire = ?", (nom, inv["id"]))
+    c.execute("DELETE FROM categories WHERE nom = ?", (nom,))
+    c.commit()
+    return redirect(url_for("categories", ok=f"Catégorie « {nom} » supprimée ✓"))
 
 
 # ---------------------------------------------------------------- mise à jour depuis GitHub
@@ -773,7 +905,7 @@ PAGE_MAJ = """
 @app.get("/maj")
 def page_maj():
     return render_template_string(
-        ENTETE.replace("{titre}", "Mise à jour du serveur") + PAGE_MAJ,
+        entete("Mise à jour du serveur", "maj") + PAGE_MAJ,
         version=version_installee(), git_ok=depot_git(), maj=etat_maj(),
         message=None, sortie=None, echec=False, redemarrage=False,
     )
@@ -789,7 +921,7 @@ def verifier_maintenant():
 def installer_maj():
     def page(**kw):
         return render_template_string(
-            ENTETE.replace("{titre}", "Mise à jour du serveur") + PAGE_MAJ,
+            entete("Mise à jour du serveur", "maj") + PAGE_MAJ,
             version=version_installee(), git_ok=depot_git(), maj=_maj, **kw)
     if not depot_git():
         return page(message="Pas de dépôt git.", sortie=None, echec=True, redemarrage=False)

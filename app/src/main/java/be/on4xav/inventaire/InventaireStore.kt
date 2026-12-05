@@ -207,6 +207,17 @@ class InventaireStore(private val dossier: File) {
             })
     }
 
+    /**
+     * Liste des catégories gérée sur le serveur : elle remplace celle du téléphone
+     * (on garde celles déjà utilisées dans l'inventaire en cours, le temps qu'elles arrivent au serveur).
+     */
+    @Synchronized
+    fun synchroniserCategories(serveur: List<String>) {
+        val utilisees = lire().map { it.categorie }
+        val liste = (serveur + utilisees).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        fichierCategories.writeText(liste.joinToString("") { it + "\n" }, Charsets.UTF_8)
+    }
+
     /** Nom (désignation) d'un article s'il est connu. */
     fun nom(reference: String): String = fiche(reference)?.nom.orEmpty()
 

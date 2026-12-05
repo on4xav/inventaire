@@ -83,6 +83,20 @@ fun lirePrix(s: String?): Double? {
     return t.toDoubleOrNull()?.takeIf { it >= 0 }
 }
 
+/** Tri « naturel » : A-2 avant A-10, Rayon 9 avant Rayon 10. */
+val ordreNaturel: Comparator<String> = Comparator { a, b ->
+    val morceaux = Regex("\\d+|\\D+")
+    val x = morceaux.findAll(a.lowercase(Locale.FRANCE)).map { it.value }.toList()
+    val y = morceaux.findAll(b.lowercase(Locale.FRANCE)).map { it.value }.toList()
+    for (i in 0 until minOf(x.size, y.size)) {
+        val nx = x[i].toBigIntegerOrNull()
+        val ny = y[i].toBigIntegerOrNull()
+        val c = if (nx != null && ny != null) nx.compareTo(ny) else x[i].compareTo(y[i])
+        if (c != 0) return@Comparator c
+    }
+    x.size.compareTo(y.size).takeIf { it != 0 } ?: a.compareTo(b)
+}
+
 /** Résumé « 1 gros carton + 2 cartons + 5 pièces = 285 pièces » pour un groupe de saisies. */
 fun resumePieces(liste: List<Entree>): String {
     val gros = liste.filter { it.estGros }.sumOf { it.quantite }
@@ -216,6 +230,49 @@ class InventaireStore(private val dossier: File) {
         val utilisees = lire().map { it.categorie }
         val liste = (serveur + utilisees).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         fichierCategories.writeText(liste.joinToString("") { it + "\n" }, Charsets.UTF_8)
+    }
+
+    // ---------- Emplacements préparés à l'avance ----------
+
+    private val fichierEmplacements = File(dossier, "emplacements.txt")
+
+    @Synchronized
+    fun emplacements(): List<String> =
+        (if (fichierEmplacements.exists()) fichierEmplacements.readLines(Charsets.UTF_8) else emptyList())
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct().sortedWith(ordreNaturel)
+
+    @Synchronized
+    private fun ecrireEmplacements(liste: List<String>) {
+        fichierEmplacements.writeText(
+            liste.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sortedWith(ordreNaturel)
+                .joinToString("") { it + "\n" },
+            Charsets.UTF_8
+        )
+    }
+
+    /** Ajoute des emplacements ; retourne le nombre réellement ajoutés (les doublons sont ignorés). */
+    @Synchronized
+    fun ajouterEmplacements(noms: List<String>): Int {
+        val existants = emplacements()
+        val cles = existants.map { it.uppercase(Locale.FRANCE) }.toMutableSet()
+        val nouveaux = noms.map { it.trim() }.filter { it.isNotEmpty() && cles.add(it.uppercase(Locale.FRANCE)) }
+        if (nouveaux.isNotEmpty()) ecrireEmplacements(existants + nouveaux)
+        return nouveaux.size
+    }
+
+    /** Renomme un emplacement dans la liste et dans les saisies de l'inventaire en cours. */
+    @Synchronized
+    fun renommerEmplacement(ancien: String, nouveau: String) {
+        ecrireEmplacements(emplacements().map { if (it == ancien) nouveau.trim() else it })
+        val liste = lire()
+        if (liste.any { it.emplacement == ancien })
+            ecrireTout(liste.map { if (it.emplacement == ancien) it.copy(emplacement = nouveau.trim(), envoye = false) else it })
+    }
+
+    /** Retire un emplacement de la liste (les saisies déjà faites le gardent). */
+    @Synchronized
+    fun supprimerEmplacement(nom: String) {
+        ecrireEmplacements(emplacements().filter { it != nom })
     }
 
     /** Nom (désignation) d'un article s'il est connu. */

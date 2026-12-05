@@ -18,6 +18,17 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAccueil"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:paddingStart="0dp"
+                android:paddingEnd="0dp"
+                android:text="⌂"
+                android:textSize="22sp" />
+
             <TextView
                 android:id="@+id/titreEtape"
                 android:layout_width="0dp"
@@ -576,7 +587,7 @@
                 android:id="@+id/btnFermerListe"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="‹ Retour au scan" />
+                android:text="‹ Retour" />
         </LinearLayout>
 
         <TextView
@@ -654,5 +665,161 @@
                 android:text="⚙"
                 android:textSize="20sp" />
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- ===================== PAGE ACCUEIL ===================== -->
+    <LinearLayout
+        android:id="@+id/pageAccueil"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Inventaire"
+            android:textColor="#1F5FAD"
+            android:textSize="36sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/accueilInfo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="28dp"
+            android:gravity="center"
+            android:textSize="16sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilInventaire"
+            android:layout_width="match_parent"
+            android:layout_height="96dp"
+            android:text="📦   Faire l'inventaire"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            app:cornerRadius="16dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilEmplacements"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="84dp"
+            android:layout_marginTop="16dp"
+            android:text="📍   Gérer les emplacements"
+            android:textSize="21sp"
+            app:cornerRadius="16dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilListe"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:layout_marginTop="16dp"
+            android:text="📋   Liste des saisies"
+            android:textSize="19sp"
+            app:cornerRadius="16dp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/accueilVersion"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="#757575"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- ===================== PAGE EMPLACEMENTS ===================== -->
+    <LinearLayout
+        android:id="@+id/pageEmplacements"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FFFFFF"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="📍 Emplacements"
+                android:textColor="#1F5FAD"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnFermerEmplacements"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="‹ Accueil" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="Nouvel emplacement (ex. A-12)">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/nouvelEmplacement"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:imeOptions="actionDone"
+                    android:inputType="textCapCharacters|textNoSuggestions"
+                    android:maxLines="1"
+                    android:textSize="20sp" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAjouterEmplacement"
+                android:layout_width="wrap_content"
+                android:layout_height="64dp"
+                android:layout_marginStart="6dp"
+                android:text="Ajouter"
+                android:textSize="17sp" />
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSerieEmplacements"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Créer une série (ex. A-1 à A-20)…"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/infoEmplacements"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textSize="13sp" />
+
+        <ListView
+            android:id="@+id/listeEmplacements"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
     </LinearLayout>
 </FrameLayout>

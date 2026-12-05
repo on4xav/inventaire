@@ -122,6 +122,13 @@ class MainActivity : AppCompatActivity() {
     private var affichees = listOf<Entree>()      // saisies affichées dans la liste (filtrées)
     private lateinit var suggestions: AdaptateurSuggestions
 
+    // Pages : accueil, inventaire (scan), liste des saisies, emplacements
+    private enum class Page { ACCUEIL, SCAN, LISTE, EMPLACEMENTS }
+    private var page = Page.ACCUEIL
+    private var retourListe = Page.SCAN           // page à retrouver en quittant la liste
+    private lateinit var adaptateurEmplacements: ArrayAdapter<String>
+    private var listeEmplacementsAffichee = listOf<String>()
+
     // Etat partagé avec le fil d'analyse caméra
     @Volatile private var modeTexte = false
     @Volatile private var enPause = false          // pas de lecture (étape 3, liste ouverte…)
@@ -183,6 +190,7 @@ class MainActivity : AppCompatActivity() {
         // Propositions pendant la frappe (référence + nom de l'article, ou emplacements connus)
         suggestions = AdaptateurSuggestions(this)
         b.champ.setAdapter(suggestions)
+        b.champ.setOnClickListener { if (etape == 1) montrerTousLesEmplacements() }
         b.champ.setOnItemClickListener { _, _, position, _ ->
             b.champ.setText(suggestions.getItem(position).valeur, false)
             suivant() // une proposition choisie = on passe directement à l'étape suivante
@@ -237,10 +245,29 @@ class MainActivity : AppCompatActivity() {
         b.btnRetour.setOnClickListener { if (etape > 1) allerEtape(etape - 1) }
         b.btnSuivant.setOnClickListener { suivant() }
         b.btnListe.setOnClickListener { afficherListe(true) }
+        b.btnAccueil.setOnClickListener { afficherPage(Page.ACCUEIL) }
+
+        // --- page accueil
+        b.btnAccueilInventaire.setOnClickListener { afficherPage(Page.SCAN) }
+        b.btnAccueilEmplacements.setOnClickListener { afficherPage(Page.EMPLACEMENTS) }
+        b.btnAccueilListe.setOnClickListener { afficherPage(Page.LISTE) }
+
+        // --- page emplacements
+        adaptateurEmplacements = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
+        b.listeEmplacements.adapter = adaptateurEmplacements
+        b.btnFermerEmplacements.setOnClickListener { afficherPage(Page.ACCUEIL) }
+        b.btnAjouterEmplacement.setOnClickListener { ajouterEmplacementSaisi() }
+        b.nouvelEmplacement.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { ajouterEmplacementSaisi(); true } else false
+        }
+        b.btnSerieEmplacements.setOnClickListener { creerSerieEmplacements() }
+        b.listeEmplacements.setOnItemClickListener { _, _, position, _ ->
+            listeEmplacementsAffichee.getOrNull(position)?.let { actionEmplacement(it) }
+        }
         b.compteur.setOnClickListener { lancerSynchro() }
 
         // --- page liste
-        b.btnFermerListe.setOnClickListener { afficherListe(false) }
+        b.btnFermerListe.setOnClickListener { afficherPage(retourListe) }
         b.liste.setOnItemClickListener { _, _, position, _ -> modifier(position) }
         b.liste.setOnItemLongClickListener { _, _, position, _ -> supprimer(position); true }
         b.btnPartager.setOnClickListener { partager() }
@@ -255,15 +282,157 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     cameraOuverte -> fermerCamera()
-                    listeOuverte -> afficherListe(false)
-                    etape > 1 -> allerEtape(etape - 1)
+                    page == Page.LISTE -> afficherPage(retourListe)
+                    page == Page.EMPLACEMENTS -> afficherPage(Page.ACCUEIL)
+                    page == Page.SCAN && etape > 1 -> allerEtape(etape - 1)
+                    page == Page.SCAN -> afficherPage(Page.ACCUEIL)
                     else -> { isEnabled = false; onBackPressedDispatcher.onBackPressed() }
                 }
             }
         })
 
         rafraichirListe()
+        listeOuverte = true // l'appli démarre sur l'accueil
         allerEtape(1)
+        afficherPage(Page.ACCUEIL)
+    }
+
+    // ---------- Pages ----------
+
+    private fun afficherPage(p: Page) {
+        if (p != Page.SCAN && cameraOuverte) fermerCamera(redonnerFocus = false)
+        if (p == Page.LISTE && page != Page.LISTE) retourListe = if (page == Page.SCAN) Page.SCAN else Page.ACCUEIL
+        page = p
+        listeOuverte = p != Page.SCAN // hors de l'écran d'inventaire : pas de lecture caméra ni de touches volume
+        cacherClavier()
+        b.champ.dismissDropDown()
+        b.pageAccueil.visibility = if (p == Page.ACCUEIL) View.VISIBLE else View.GONE
+        b.pageScan.visibility = if (p == Page.SCAN) View.VISIBLE else View.GONE
+        b.pageListe.visibility = if (p == Page.LISTE) View.VISIBLE else View.GONE
+        b.pageEmplacements.visibility = if (p == Page.EMPLACEMENTS) View.VISIBLE else View.GONE
+        when (p) {
+            Page.ACCUEIL -> rafraichirListe()
+            Page.LISTE -> rafraichirListe()
+            Page.EMPLACEMENTS -> rafraichirEmplacements()
+            Page.SCAN -> {
+                if (etape == 1) suggestions.remplacer(emplacementsConnus())
+                majStatut()
+                focusEtape()
+            }
+        }
+    }
+
+    // ---------- Emplacements préparés ----------
+
+    private fun rafraichirEmplacements() {
+        listeEmplacementsAffichee = store.emplacements()
+        val compte = entrees.groupingBy { it.emplacement }.eachCount()
+        adaptateurEmplacements.clear()
+        adaptateurEmplacements.addAll(listeEmplacementsAffichee.map { e ->
+            val n = compte[e] ?: 0
+            if (n > 0) "$e      ($n saisie${if (n > 1) "s" else ""})" else e
+        })
+        adaptateurEmplacements.notifyDataSetChanged()
+        b.infoEmplacements.text = if (listeEmplacementsAffichee.isEmpty())
+            "Aucun emplacement préparé. Ajoutez-les ici avant l'inventaire : ils seront proposés à l'étape ① Emplacement."
+        else "${listeEmplacementsAffichee.size} emplacement(s) — touchez une ligne pour renommer ou supprimer"
+    }
+
+    private fun ajouterEmplacementSaisi() {
+        val nom = b.nouvelEmplacement.text?.toString()?.trim().orEmpty()
+        if (nom.isEmpty()) return
+        if (store.ajouterEmplacements(listOf(nom)) == 0)
+            Toast.makeText(this, "« $nom » existe déjà", Toast.LENGTH_SHORT).show()
+        else Toast.makeText(this, "✔ $nom ajouté", Toast.LENGTH_SHORT).show()
+        b.nouvelEmplacement.setText("")
+        rafraichirEmplacements()
+    }
+
+    /** Série d'emplacements : préfixe + numéros de… à… (ex. « A- » de 1 à 20 → A-1 … A-20). */
+    private fun creerSerieEmplacements() {
+        val marge = (16 * resources.displayMetrics.density).toInt()
+        val prefixe = EditText(this).apply {
+            hint = "Début du nom (ex. A- ou Rayon )"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        val de = EditText(this).apply { hint = "De (ex. 1)"; inputType = InputType.TYPE_CLASS_NUMBER }
+        val a = EditText(this).apply { hint = "À (ex. 20)"; inputType = InputType.TYPE_CLASS_NUMBER }
+        val zeros = android.widget.CheckBox(this).apply { text = "Numéros sur 2 chiffres (01, 02…)" }
+        val boite = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(marge, marge / 2, marge, 0)
+            addView(prefixe); addView(de); addView(a); addView(zeros)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Créer une série d'emplacements")
+            .setView(boite)
+            .setPositiveButton("Créer") { _, _ ->
+                val p = prefixe.text.toString()
+                val n1 = de.text.toString().toIntOrNull()
+                val n2 = a.text.toString().toIntOrNull()
+                if (n1 == null || n2 == null || n2 < n1 || n2 - n1 > 499) {
+                    Toast.makeText(this, "Numéros invalides (500 maximum)", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                val noms = (n1..n2).map { n -> p + if (zeros.isChecked) n.toString().padStart(2, '0') else n.toString() }
+                val ajoutes = store.ajouterEmplacements(noms)
+                Toast.makeText(this, "✔ $ajoutes emplacement(s) ajouté(s) : ${noms.first()} … ${noms.last()}",
+                    Toast.LENGTH_LONG).show()
+                rafraichirEmplacements()
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun actionEmplacement(nom: String) {
+        AlertDialog.Builder(this)
+            .setTitle(nom)
+            .setItems(arrayOf("Renommer", "Supprimer de la liste")) { _, choix ->
+                if (choix == 0) {
+                    val champ = EditText(this).apply {
+                        setText(nom); selectAll(); maxLines = 1
+                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    }
+                    val marge = (16 * resources.displayMetrics.density).toInt()
+                    AlertDialog.Builder(this)
+                        .setTitle("Renommer « $nom »")
+                        .setMessage("Les saisies de l'inventaire en cours à cet emplacement seront aussi modifiées.")
+                        .setView(LinearLayout(this).apply { setPadding(marge, marge / 2, marge, 0); addView(champ) })
+                        .setPositiveButton("Renommer") { _, _ ->
+                            val nouveau = champ.text.toString().trim()
+                            if (nouveau.isNotEmpty() && nouveau != nom) {
+                                store.renommerEmplacement(nom, nouveau)
+                                if (dernierEmplacement == nom) {
+                                    dernierEmplacement = nouveau
+                                    prefs.edit().putString(CLE_DERNIER_EMPL, nouveau).apply()
+                                }
+                                if (emplCourant == nom) emplCourant = nouveau
+                                rafraichirListe()
+                                rafraichirEmplacements()
+                                lancerSynchro()
+                            }
+                        }
+                        .setNegativeButton("Annuler", null)
+                        .show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Supprimer « $nom » ?")
+                        .setMessage("Il ne sera plus proposé. Les saisies déjà faites à cet emplacement ne changent pas.")
+                        .setPositiveButton("Supprimer") { _, _ -> store.supprimerEmplacement(nom); rafraichirEmplacements() }
+                        .setNegativeButton("Annuler", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Fermer", null)
+            .show()
+    }
+
+    /** Etape ① : ouvre la liste complète des emplacements sous le champ. */
+    private fun montrerTousLesEmplacements() {
+        if (etape != 1 || page != Page.SCAN || cameraOuverte) return
+        if (b.champ.text.isNullOrEmpty())
+            suggestions.filter.filter("") { n -> if (n > 0 && etape == 1 && page == Page.SCAN) b.champ.showDropDown() }
+        else b.champ.showDropDown()
     }
 
     // ---------- Etapes ----------
@@ -280,6 +449,7 @@ class MainActivity : AppCompatActivity() {
                 b.champLayout.hint = "Emplacement (rayon, étagère…)"
                 b.champ.setText(emplCourant, false)
                 suggestions.remplacer(emplacementsConnus())
+                suggestions.toutSiVide = true
                 modeTexte = modeTexteEmplacement
             }
             2 -> {
@@ -287,6 +457,7 @@ class MainActivity : AppCompatActivity() {
                 b.champLayout.hint = "Référence de l'article"
                 b.champ.setText(refCourante, false)
                 suggestions.remplacer(articlesConnus())
+                suggestions.toutSiVide = false
                 modeTexte = modeTexteArticle
             }
             3 -> {
@@ -334,9 +505,11 @@ class MainActivity : AppCompatActivity() {
         champ.requestFocus()
         champ.selectAll()
         champ.postDelayed({
-            if (!cameraOuverte && !listeOuverte)
+            if (!cameraOuverte && !listeOuverte) {
                 getSystemService(InputMethodManager::class.java)?.showSoftInput(champ, InputMethodManager.SHOW_IMPLICIT)
-        }, 150)
+                if (etape == 1) montrerTousLesEmplacements()
+            }
+        }, 250)
     }
 
     /** Articles connus (fiches du téléphone et du serveur + références déjà saisies), avec leur nom. */
@@ -351,16 +524,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Emplacements déjà utilisés ou notés comme emplacement habituel sur les fiches. */
-    private fun emplacementsConnus(): List<Suggestion> =
-        (entrees.map { it.emplacement } + store.fiches().values.map { it.emplacement })
-            .filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase(Locale.FRANCE) }.map { Suggestion(it) }
+    private fun emplacementsConnus(): List<Suggestion> {
+        val prepares = store.emplacements()
+        val autres = (entrees.map { it.emplacement } + store.fiches().values.map { it.emplacement })
+            .filter { it.isNotBlank() && it !in prepares }.distinct().sortedWith(ordreNaturel)
+        val compte = entrees.groupingBy { it.emplacement }.eachCount()
+        return (prepares + autres).map { e ->
+            val n = compte[e] ?: 0
+            Suggestion(e, if (n > 0) "$n saisie${if (n > 1) "s" else ""}" else if (e in prepares) "" else "(hors liste)")
+        }
+    }
 
     private fun suivant() {
         b.champ.dismissDropDown()
         when (etape) {
             1 -> {
-                emplCourant = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
-                allerEtape(2)
+                val v = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
+                val prepares = store.emplacements()
+                val connu = prepares.firstOrNull { it.equals(v, ignoreCase = true) }
+                if (v.isEmpty() || prepares.isEmpty() || connu != null) {
+                    emplCourant = connu ?: v
+                    allerEtape(2)
+                } else {
+                    // Emplacement hors de la liste préparée : faute de frappe ou nouvel emplacement ?
+                    AlertDialog.Builder(this)
+                        .setTitle("« $v » n'est pas dans la liste")
+                        .setMessage("Ajouter cet emplacement à la liste, ou corriger ?")
+                        .setPositiveButton("Ajouter et continuer") { _, _ ->
+                            store.ajouterEmplacements(listOf(v)); emplCourant = v; allerEtape(2)
+                        }
+                        .setNeutralButton("Utiliser sans ajouter") { _, _ -> emplCourant = v; allerEtape(2) }
+                        .setNegativeButton("Corriger") { _, _ -> focusEtape() }
+                        .show()
+                }
             }
             2 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty()
@@ -777,18 +973,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Page liste ----------
 
-    private fun afficherListe(ouvrir: Boolean) {
-        if (ouvrir && cameraOuverte) fermerCamera(redonnerFocus = false)
-        listeOuverte = ouvrir
-        cacherClavier()
-        b.pageListe.visibility = if (ouvrir) View.VISIBLE else View.GONE
-        b.pageScan.visibility = if (ouvrir) View.GONE else View.VISIBLE
-        if (ouvrir) rafraichirListe()
-        else {
-            majStatut()
-            focusEtape()
-        }
-    }
+    private fun afficherListe(ouvrir: Boolean) = afficherPage(if (ouvrir) Page.LISTE else Page.SCAN)
 
     /** Appui court sur une ligne : corriger l'article, l'emplacement ou la quantité. */
     private fun modifier(position: Int) {
@@ -1000,6 +1185,9 @@ class MainActivity : AppCompatActivity() {
         b.compteur.text = "v$version — $resume — $valeur — $ligneSynchro"
         b.compteurListe.text = "$resume\n$valeur\n$ligneSynchro"
         b.btnListe.text = "Liste (${affichees.size})"
+        b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().size} emplacement(s) préparé(s) · " +
+            "${store.fiches().size} article(s) connu(s)"
+        b.accueilVersion.text = "v$version — $ligneSynchro"
     }
 
     // ---------- Export ----------

@@ -28,6 +28,8 @@ class AdaptateurSuggestions(context: Context) :
     ArrayAdapter<Suggestion>(context, android.R.layout.simple_dropdown_item_1line, mutableListOf()) {
 
     private var toutes: List<Suggestion> = emptyList()
+    /** true = champ vide : proposer toute la liste (emplacements) ; false = rien (articles). */
+    @Volatile var toutSiVide = false
     private var resultats: List<Suggestion> = emptyList()
 
     fun remplacer(liste: List<Suggestion>) {
@@ -56,7 +58,7 @@ class AdaptateurSuggestions(context: Context) :
     private val filtre = object : Filter() {
         override fun performFiltering(saisie: CharSequence?): FilterResults {
             val cle = normaliser(saisie?.toString().orEmpty())
-            val trouves = if (cle.isEmpty()) emptyList() else {
+            val trouves = if (cle.isEmpty()) { if (toutSiVide) toutes.take(MAX_TOUT) else emptyList() } else {
                 val debut = mutableListOf<Suggestion>()
                 val dansRef = mutableListOf<Suggestion>()
                 val dansNom = mutableListOf<Suggestion>()
@@ -87,6 +89,7 @@ class AdaptateurSuggestions(context: Context) :
 
     companion object {
         private const val MAX = 30
+        private const val MAX_TOUT = 300
 
         /** « S417-Rose » → « s417rose » ; « Sacré Cœur » → « sacrecoeur » */
         fun normaliser(s: String): String =

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import zipfile
 from datetime import datetime
 
@@ -868,6 +869,19 @@ PAGE_MAINTENANCE = """
    {% if logo %}<form method="post" action="/maintenance/logo/supprimer" style="margin-top:8px"
          onsubmit="return confirm('Retirer le logo ?');"><button class="petit rouge">Retirer le logo</button></form>{% endif %}
   </div>
+  <div class="carte-maint">
+   <h3>📋 Articles : importer / exporter</h3>
+   <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
+    <b>reference</b> (obligatoire), nom, categorie, prix, par_carton, cartons_par_gros, emplacement.
+    Une case vide ne modifie pas la fiche existante.</p>
+   <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
+    <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
+    <button class="petit plein">Importer</button>
+   </form>
+   <p style="margin-top:12px"><a class="petit" style="text-decoration:none;display:inline-block"
+      href="/maintenance/articles.csv">⬇ Exporter tous les articles ({{ nb_articles }})</a></p>
+   <p class="nom">Astuce : exportez, complétez les prix dans Excel, puis réimportez le fichier.</p>
+  </div>
   <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
  </div>
 </main></body></html>"""
@@ -879,6 +893,7 @@ def maintenance():
     return render_template_string(
         entete("Maintenance", "maintenance") + PAGE_MAINTENANCE,
         logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
+        nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 
@@ -926,6 +941,116 @@ def logo_supprimer():
     if f:
         os.remove(f)
     return redirect(url_for("maintenance", ok="Logo retiré ✓"))
+
+
+COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros", "emplacement"]
+SYNONYMES = {
+    "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
+    "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
+    "categorie": "categorie", "famille": "categorie",
+    "prix": "prix", "prix_unitaire": "prix", "prix_piece": "prix", "prix_par_piece": "prix",
+    "par_carton": "par_carton", "pieces_par_carton": "par_carton", "conditionnement": "par_carton",
+    "cartons_par_gros": "cartons_par_gros", "cartons_par_gros_carton": "cartons_par_gros",
+    "emplacement": "emplacement", "emplacement_habituel": "emplacement",
+}
+
+
+def normaliser_entete(t):
+    t = unicodedata.normalize("NFKD", t.strip().lower()).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", t).strip("_")
+
+
+@app.get("/maintenance/articles.csv")
+def exporter_articles():
+    sortie = io.StringIO()
+    w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
+    w.writerow(COLONNES_ARTICLES)
+    for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
+        w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
+                    a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"]])
+    return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
+
+
+@app.post("/maintenance/import")
+def importer_articles():
+    fichier = request.files.get("fichier")
+    if fichier is None or not fichier.filename:
+        return redirect(url_for("maintenance", err="Aucun fichier choisi."))
+    brut = fichier.read(5 * 1024 * 1024 + 1)
+    if len(brut) > 5 * 1024 * 1024:
+        return redirect(url_for("maintenance", err="Fichier trop lourd (5 Mo maximum)."))
+    try:
+        texte = brut.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        texte = brut.decode("cp1252", errors="replace")  # CSV enregistré par un ancien Excel
+    lignes = texte.splitlines()
+    if not lignes:
+        return redirect(url_for("maintenance", err="Fichier vide."))
+    sep = ";" if ";" in lignes[0] else ("\t" if "\t" in lignes[0] else ",")
+    lecteur = csv.reader(lignes, delimiter=sep)
+    entetes = [SYNONYMES.get(normaliser_entete(h)) for h in next(lecteur)]
+    if "reference" not in entetes:
+        return redirect(url_for("maintenance", err="Colonne « reference » introuvable dans la première ligne."))
+    inv = inventaire_actif()
+    maintenant_ms = int(time.time() * 1000)
+    crees = modifies = inchanges = 0
+    erreurs = []
+    for num, ligne in enumerate(lecteur, start=2):
+        v = {}
+        for i, cle in enumerate(entetes):
+            if cle and i < len(ligne) and ligne[i].strip():
+                v[cle] = ligne[i].strip()
+        ref = v.pop("reference", "")[:60]
+        if not ref:
+            continue
+        try:
+            if "prix" in v:
+                v["prix"] = round(float(v["prix"].replace("€", "").replace(" ", "").replace(",", ".")), 4)
+                if v["prix"] < 0:
+                    raise ValueError
+            for cle in ("par_carton", "cartons_par_gros"):
+                if cle in v:
+                    chiffres = re.match(r"\d+", v[cle])  # « 20Pcs » -> 20
+                    if not chiffres:
+                        raise ValueError
+                    v[cle] = int(chiffres.group())
+        except ValueError:
+            erreurs.append(f"ligne {num} ({ref})")
+            continue
+        for cle in ("nom", "categorie", "emplacement"):
+            if cle in v:
+                v[cle] = v[cle][:120 if cle == "nom" else 60]
+        a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
+        if a is None:
+            fiche = {"nom": "", "categorie": "", "prix": 0, "par_carton": 0, "cartons_par_gros": 0, "emplacement": ""}
+            fiche.update(v)
+            db().execute(
+                "INSERT INTO articles (reference, nom, categorie, prix, par_carton, cartons_par_gros, emplacement, modifie) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (ref, fiche["nom"], fiche["categorie"], fiche["prix"], fiche["par_carton"], fiche["cartons_par_gros"],
+                 fiche["emplacement"], maintenant_ms))
+            crees += 1
+        elif any(a[k] != val for k, val in v.items()):
+            db().execute(f"UPDATE articles SET {', '.join(k + ' = ?' for k in v)}, modifie = ? WHERE reference = ?",
+                         list(v.values()) + [maintenant_ms, ref])
+            modifies += 1
+        else:
+            inchanges += 1
+            continue
+        if v.get("categorie"):
+            db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (v["categorie"],))
+        # Catégorie / prix : reportés sur les saisies de l'inventaire en cours
+        maj = {k: v[k] for k in ("categorie", "prix") if k in v}
+        if maj:
+            db().execute(f"UPDATE saisies SET {', '.join(k + ' = ?' for k in maj)} WHERE reference = ? AND inventaire = ?",
+                         list(maj.values()) + [ref, inv["id"]])
+    db().commit()
+    message = f"Import terminé ✓ — {crees} article(s) créé(s), {modifies} modifié(s), {inchanges} inchangé(s)."
+    if erreurs:
+        message += f" Lignes ignorées (prix ou conditionnement illisible) : {', '.join(erreurs[:10])}" + \
+                   (" …" if len(erreurs) > 10 else "")
+    return redirect(url_for("maintenance", ok=message))
 
 
 # ---------------------------------------------------------------- mise à jour depuis GitHub

@@ -20,8 +20,13 @@ data class Entree(
     val unite: String = PIECE,                // "gros", "carton" ou "piece"
     val parCarton: Int = 0,                   // pièces par carton (modes gros et carton)
     val sousPieces: Int? = null,              // mode pièce : sous-pièces restantes (facultatif)
-    val cartonsParGros: Int = 0               // cartons par gros carton (mode gros)
+    val cartonsParGros: Int = 0,              // cartons par gros carton (mode gros)
+    val categorie: String = "",               // catégorie de l'article (vide = sans catégorie)
+    val prix: Double = 0.0                    // prix unitaire par pièce (0 = inconnu)
 ) {
+    /** Valeur du stock compté dans cette saisie. */
+    fun valeur(): Double = pieces() * prix
+
     val estGros get() = unite == GROS
     val estCarton get() = unite == CARTON
     val estPiece get() = !estGros && !estCarton
@@ -51,6 +56,31 @@ data class Entree(
     }
 }
 
+/** Fiche d'un article, retenue d'un inventaire à l'autre (comme dans un ERP). */
+data class Fiche(
+    val parCarton: Int = 0,
+    val cartonsParGros: Int = 0,
+    val categorie: String = "",
+    val prix: Double = 0.0
+)
+
+private val formatEuros = java.text.DecimalFormat("#,##0.00", java.text.DecimalFormatSymbols(Locale.FRANCE).apply {
+    groupingSeparator = ' '
+})
+
+/** 1234.5 → « 1 234,50 € » */
+fun euros(v: Double): String = formatEuros.format(v) + " €"
+
+/** 1234.5 → « 1234,50 » (pour les CSV ouverts dans Excel en français) */
+fun nombreCsv(v: Double): String = String.format(Locale.FRANCE, "%.2f", v)
+
+/** « 2,50 » ou « 2.50 » → 2.5 ; vide → 0 */
+fun lirePrix(s: String?): Double? {
+    val t = s?.trim()?.replace(',', '.')?.replace(" ", "").orEmpty()
+    if (t.isEmpty()) return 0.0
+    return t.toDoubleOrNull()?.takeIf { it >= 0 }
+}
+
 /** Résumé « 1 gros carton + 2 cartons + 5 pièces = 285 pièces » pour un groupe de saisies. */
 fun resumePieces(liste: List<Entree>): String {
     val gros = liste.filter { it.estGros }.sumOf { it.quantite }
@@ -75,37 +105,123 @@ class InventaireStore(private val dossier: File) {
     private val fichier = File(dossier, "inventaire.csv")
     private val fichierSuppressions = File(dossier, "suppressions.txt")
     /**
-     * Conditionnement mémorisé par référence (gardé d'un inventaire à l'autre) :
-     * référence → (pièces par carton, cartons par gros carton) ; 0 = pas encore connu.
+     * Fiches articles, gardées d'un inventaire à l'autre :
+     * référence ; pièces par carton ; cartons par gros carton ; catégorie ; prix par pièce
+     * (fichier historique « conditionnements.csv », complété de nouvelles colonnes).
      */
-    private val fichierConditionnements = File(dossier, "conditionnements.csv")
+    private val fichierFiches = File(dossier, "conditionnements.csv")
+    /** Catégories créées (même si aucun article n'y est encore rangé). */
+    private val fichierCategories = File(dossier, "categories.txt")
 
     @Synchronized
-    fun conditionnements(): MutableMap<String, Pair<Int, Int>> {
-        if (!fichierConditionnements.exists()) return mutableMapOf()
-        return fichierConditionnements.readLines(Charsets.UTF_8)
+    fun fiches(): MutableMap<String, Fiche> {
+        if (!fichierFiches.exists()) return mutableMapOf()
+        return fichierFiches.readLines(Charsets.UTF_8)
             .mapNotNull { l ->
                 decouper(l).takeIf { it.size >= 2 && it[0].isNotBlank() }?.let { c ->
-                    c[0] to Pair(c[1].trim().toIntOrNull() ?: 0, c.getOrNull(2)?.trim()?.toIntOrNull() ?: 0)
+                    c[0] to Fiche(
+                        c[1].trim().toIntOrNull() ?: 0,
+                        c.getOrNull(2)?.trim()?.toIntOrNull() ?: 0,
+                        c.getOrNull(3)?.trim().orEmpty(),
+                        c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0
+                    )
                 }
             }
             .toMap().toMutableMap()
     }
 
-    fun parCarton(reference: String): Int? = conditionnements()[reference]?.first?.takeIf { it > 0 }
-    fun cartonsParGros(reference: String): Int? = conditionnements()[reference]?.second?.takeIf { it > 0 }
+    fun fiche(reference: String): Fiche? = fiches()[reference]
+    fun parCarton(reference: String): Int? = fiche(reference)?.parCarton?.takeIf { it > 0 }
+    fun cartonsParGros(reference: String): Int? = fiche(reference)?.cartonsParGros?.takeIf { it > 0 }
+
+    @Synchronized
+    private fun ecrireFiches(m: Map<String, Fiche>) {
+        fichierFiches.writeText(
+            m.entries.joinToString("") { (ref, f) ->
+                listOf(ref, f.parCarton.toString(), f.cartonsParGros.toString(), f.categorie, f.prix.toString())
+                    .joinToString(";") { champ(it) } + "\n"
+            },
+            Charsets.UTF_8
+        )
+    }
 
     /** Retient le conditionnement d'une référence ; null = ne pas changer cette valeur. */
     @Synchronized
     fun memoriserConditionnement(reference: String, parCarton: Int?, cartonsParGros: Int?) {
-        val m = conditionnements()
-        val ancien = m[reference] ?: Pair(0, 0)
-        val nouveau = Pair(parCarton ?: ancien.first, cartonsParGros ?: ancien.second)
+        val m = fiches()
+        val ancien = m[reference] ?: Fiche()
+        val nouveau = ancien.copy(
+            parCarton = parCarton ?: ancien.parCarton,
+            cartonsParGros = cartonsParGros ?: ancien.cartonsParGros
+        )
         if (m[reference] == nouveau) return
         m[reference] = nouveau
-        fichierConditionnements.writeText(
-            m.entries.joinToString("") { "${champ(it.key)};${it.value.first};${it.value.second}\n" }, Charsets.UTF_8
-        )
+        ecrireFiches(m)
+    }
+
+    /**
+     * Retient la catégorie et le prix d'un article, et les reporte sur toutes ses saisies
+     * de l'inventaire en cours (elles seront renvoyées au Raspberry).
+     */
+    @Synchronized
+    fun memoriserFiche(reference: String, categorie: String, prix: Double) {
+        val m = fiches()
+        val ancien = m[reference] ?: Fiche()
+        val nouveau = ancien.copy(categorie = categorie, prix = prix)
+        if (m[reference] != nouveau) {
+            m[reference] = nouveau
+            ecrireFiches(m)
+        }
+        if (categorie.isNotEmpty()) ajouterCategorie(categorie)
+        val liste = lire()
+        if (liste.any { it.reference == reference && (it.categorie != categorie || it.prix != prix) })
+            ecrireTout(liste.map {
+                if (it.reference == reference) it.copy(categorie = categorie, prix = prix, envoye = false) else it
+            })
+    }
+
+    /** Toutes les catégories : créées à la main + celles des fiches, triées. */
+    @Synchronized
+    fun categories(): List<String> {
+        val creees = if (fichierCategories.exists()) fichierCategories.readLines(Charsets.UTF_8) else emptyList()
+        return (creees + fiches().values.map { it.categorie })
+            .map { it.trim() }.filter { it.isNotEmpty() }
+            .distinct().sortedBy { it.lowercase(Locale.FRANCE) }
+    }
+
+    @Synchronized
+    fun ajouterCategorie(nom: String) {
+        val n = nom.trim()
+        if (n.isEmpty()) return
+        val creees = if (fichierCategories.exists()) fichierCategories.readLines(Charsets.UTF_8) else emptyList()
+        if (n in creees) return
+        fichierCategories.writeText((creees + n).joinToString("") { it + "\n" }, Charsets.UTF_8)
+    }
+
+    /** Renomme une catégorie partout (liste, fiches, saisies en cours). Nouveau nom vide = supprimer. */
+    @Synchronized
+    fun renommerCategorie(ancien: String, nouveau: String) {
+        val n = nouveau.trim()
+        val creees = (if (fichierCategories.exists()) fichierCategories.readLines(Charsets.UTF_8) else emptyList())
+            .map { if (it == ancien) n else it }.filter { it.isNotBlank() }.distinct()
+        fichierCategories.writeText(creees.joinToString("") { it + "\n" }, Charsets.UTF_8)
+        ecrireFiches(fiches().mapValues { (_, f) -> if (f.categorie == ancien) f.copy(categorie = n) else f })
+        val liste = lire()
+        if (liste.any { it.categorie == ancien })
+            ecrireTout(liste.map { if (it.categorie == ancien) it.copy(categorie = n, envoye = false) else it })
+    }
+
+    /** Nombre d'articles (fiches) rangés dans chaque catégorie. */
+    @Synchronized
+    fun articlesParCategorie(): Map<String, Int> =
+        fiches().values.filter { it.categorie.isNotEmpty() }.groupingBy { it.categorie }.eachCount()
+
+    /** Articles connus (fiches) de la catégorie qui n'ont encore aucune saisie dans l'inventaire en cours. */
+    @Synchronized
+    fun nonComptes(categorie: String?): List<String> {
+        val comptees = lire().map { it.reference }.toSet()
+        return fiches().filter { (ref, f) -> ref !in comptees && (categorie == null || f.categorie == categorie) }
+            .keys.sortedBy { it.lowercase(Locale.FRANCE) }
     }
     val dossierPhotos = File(dossier, "photos").apply { mkdirs() }
     /** Photo prise avant de valider la saisie en cours. */
@@ -138,7 +254,8 @@ class InventaireStore(private val dossier: File) {
 
     @Synchronized
     fun marquerPhotoEnvoyee(id: String) { repereEnvoi(id).createNewFile() }
-    private val entete = "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros"
+    private val entete =
+        "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros;categorie;prix"
 
     @Synchronized
     fun lire(): MutableList<Entree> {
@@ -211,26 +328,34 @@ class InventaireStore(private val dossier: File) {
         }
     }
 
-    /** Fichiers à partager : totaux par référence, totaux par emplacement, détail, et zip des photos. */
+    /**
+     * Fichiers à partager : totaux par référence, par catégorie, par emplacement, détail, et zip des photos.
+     * categorie = null : tout l'inventaire ; sinon seulement cette catégorie ("" = sans catégorie).
+     */
     @Synchronized
-    fun exporter(): List<File> {
-        val liste = lire()
+    fun exporter(categorie: String? = null): List<File> {
+        val liste = lire().filter { categorie == null || it.categorie == categorie }
         val dossierExport = File(dossier, "export").apply { mkdirs() }
         dossierExport.listFiles()?.forEach { it.delete() }
-        val h = horodatage()
+        val suffixe = if (categorie == null) "" else "_" + categorie.ifEmpty { "sans_categorie" }
+            .replace(Regex("[^A-Za-z0-9À-ÿ._-]"), "_").take(30)
+        val h = horodatage() + suffixe
         val bom = "﻿" // pour qu'Excel affiche bien les accents
 
         val detail = File(dossierExport, "inventaire_detail_$h.csv")
         detail.writeText(
-            bom + "date;emplacement;reference;unite;quantite;cartons_par_gros;pieces_par_carton;total_pieces;sous_pieces;source;photo\n" +
+            bom + "date;emplacement;categorie;reference;unite;quantite;cartons_par_gros;pieces_par_carton;total_pieces;" +
+                "sous_pieces;prix_unitaire;valeur;source;photo\n" +
                 liste.joinToString("") {
                     listOf(
-                        it.date, it.emplacement, it.reference,
+                        it.date, it.emplacement, it.categorie, it.reference,
                         when { it.estGros -> "gros carton"; it.estCarton -> "carton"; else -> "pièce" },
                         it.quantite.toString(),
                         if (it.estGros) it.cartonsParGros.toString() else "",
                         if (it.estPiece) "" else it.parCarton.toString(),
-                        it.pieces().toString(), it.sousPieces?.toString() ?: "", it.source,
+                        it.pieces().toString(), it.sousPieces?.toString() ?: "",
+                        if (it.prix > 0) nombreCsv(it.prix) else "", if (it.prix > 0) nombreCsv(it.valeur()) else "",
+                        it.source,
                         if (aPhoto(it.id)) nomPhoto(it) else ""
                     )
                         .joinToString(";") { c -> champ(c) } + "\n"
@@ -241,9 +366,29 @@ class InventaireStore(private val dossier: File) {
         val totaux = File(dossierExport, "inventaire_totaux_$h.csv")
         val lignes = liste.groupBy { it.reference }
             .toSortedMap()
-            .map { (ref, s) -> "${champ(ref)};${colonnesQuantite(s)};${s.size}" }
+            .map { (ref, s) ->
+                val prix = s.last().prix
+                "${champ(ref)};${champ(s.last().categorie)};${colonnesQuantite(s)};" +
+                    "${if (prix > 0) nombreCsv(prix) else ""};${nombreCsv(s.sumOf { it.valeur() })};${s.size}"
+            }
         totaux.writeText(
-            bom + "reference;gros_cartons;cartons;pieces_vrac;total_pieces;nb_saisies\n" + lignes.joinToString("") { it + "\n" },
+            bom + "reference;categorie;gros_cartons;cartons;pieces_vrac;total_pieces;prix_unitaire;valeur;nb_saisies\n" +
+                lignes.joinToString("") { it + "\n" } +
+                ";TOTAL;;;;${liste.sumOf { it.pieces() }};;${nombreCsv(liste.sumOf { it.valeur() })};${liste.size}\n",
+            Charsets.UTF_8
+        )
+
+        val parCategorie = File(dossierExport, "inventaire_categories_$h.csv")
+        val lignesCat = liste.groupBy { it.categorie }
+            .toSortedMap(compareBy<String>({ it.lowercase(Locale.FRANCE) }, { it }))
+            .map { (cat, s) ->
+                "${champ(cat.ifEmpty { "(sans catégorie)" })};${s.map { it.reference }.distinct().size};" +
+                    "${s.sumOf { it.pieces() }};${nombreCsv(s.sumOf { it.valeur() })};${s.count { it.prix <= 0 }}"
+            }
+        parCategorie.writeText(
+            bom + "categorie;nb_references;total_pieces;valeur;saisies_sans_prix\n" + lignesCat.joinToString("") { it + "\n" } +
+                "TOTAL;${liste.map { it.reference }.distinct().size};${liste.sumOf { it.pieces() }};" +
+                "${nombreCsv(liste.sumOf { it.valeur() })};${liste.count { it.prix <= 0 }}\n",
             Charsets.UTF_8
         )
 
@@ -251,13 +396,13 @@ class InventaireStore(private val dossier: File) {
         val lignesEmpl = liste.groupBy { Pair(it.emplacement, it.reference) }
             .toList()
             .sortedWith(compareBy({ it.first.first }, { it.first.second }))
-            .map { (cle, s) -> "${champ(cle.first)};${champ(cle.second)};${colonnesQuantite(s)}" }
+            .map { (cle, s) -> "${champ(cle.first)};${champ(cle.second)};${colonnesQuantite(s)};${nombreCsv(s.sumOf { it.valeur() })}" }
         parEmplacement.writeText(
-            bom + "emplacement;reference;gros_cartons;cartons;pieces_vrac;total_pieces\n" + lignesEmpl.joinToString("") { it + "\n" },
+            bom + "emplacement;reference;gros_cartons;cartons;pieces_vrac;total_pieces;valeur\n" + lignesEmpl.joinToString("") { it + "\n" },
             Charsets.UTF_8
         )
 
-        val fichiers = mutableListOf(totaux, parEmplacement, detail)
+        val fichiers = mutableListOf(totaux, parCategorie, parEmplacement, detail)
         val avecPhoto = liste.filter { aPhoto(it.id) }
         if (avecPhoto.isEmpty()) return fichiers
         val zip = File(dossierExport, "inventaire_photos_$h.zip")
@@ -285,7 +430,8 @@ class InventaireStore(private val dossier: File) {
     private fun versLigne(e: Entree) =
         listOf(
             e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement,
-            e.unite, e.parCarton.toString(), e.sousPieces?.toString() ?: "", e.cartonsParGros.toString()
+            e.unite, e.parCarton.toString(), e.sousPieces?.toString() ?: "", e.cartonsParGros.toString(),
+            e.categorie, e.prix.toString()
         )
             .joinToString(";") { champ(it) }
 
@@ -307,10 +453,12 @@ class InventaireStore(private val dossier: File) {
         val parCarton = c.getOrNull(8)?.trim()?.toIntOrNull() ?: 0
         val sousPieces = c.getOrNull(9)?.trim()?.toIntOrNull()
         val parGros = c.getOrNull(10)?.trim()?.toIntOrNull() ?: 0
+        val categorie = c.getOrNull(11)?.trim().orEmpty()
+        val prix = c.getOrNull(12)?.trim()?.toDoubleOrNull() ?: 0.0
         return if (id.isEmpty())
             Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement, unite = unite, parCarton = parCarton,
-                sousPieces = sousPieces, cartonsParGros = parGros), true)
-        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces, parGros), false)
+                sousPieces = sousPieces, cartonsParGros = parGros, categorie = categorie, prix = prix), true)
+        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces, parGros, categorie, prix), false)
     }
 
     private fun decouper(l: String): List<String> {

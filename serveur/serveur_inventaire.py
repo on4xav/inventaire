@@ -36,6 +36,18 @@ VRAC = "SUM(CASE WHEN unite IN ('gros', 'carton') THEN 0 ELSE quantite END)"
 PIECES_LIGNE = ("CASE WHEN unite = 'gros' THEN quantite * cartons_par_gros * par_carton "
                 "WHEN unite = 'carton' THEN quantite * par_carton ELSE quantite END")
 PIECES = f"SUM({PIECES_LIGNE})"
+# Valorisation : pièces × prix unitaire (par pièce)
+VALEUR = f"ROUND(SUM(({PIECES_LIGNE}) * prix), 2)"
+
+
+def euros(v):
+    """1234.5 → « 1 234,50 € »"""
+    return f"{v or 0:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def nombre_csv(v):
+    """1234.5 → « 1234,50 » (Excel en français)"""
+    return f"{v or 0:.2f}".replace(".", ",")
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 Mo par requête
@@ -104,6 +116,9 @@ def initialiser():
         colonnes.append("unite")
     if "cartons_par_gros" not in colonnes:
         c.execute("ALTER TABLE saisies ADD COLUMN cartons_par_gros INTEGER NOT NULL DEFAULT 0")
+    if "categorie" not in colonnes:
+        c.execute("ALTER TABLE saisies ADD COLUMN categorie TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE saisies ADD COLUMN prix REAL NOT NULL DEFAULT 0")
     if c.execute("SELECT COUNT(*) FROM inventaires WHERE actif = 1").fetchone()[0] == 0:
         maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         c.execute(
@@ -143,6 +158,8 @@ def recevoir():
             par_gros = int(s.get("cartons_par_gros") or 0)
             sp = s.get("sous_pieces")
             sous_pieces = int(sp) if sp not in (None, "") else None
+            categorie = str(s.get("categorie") or "").strip()[:60]
+            prix = max(0.0, float(s.get("prix") or 0))
         except (KeyError, ValueError, TypeError):
             continue
         if not ident or not ref:
@@ -150,13 +167,14 @@ def recevoir():
         # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
             "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement, "
-            "unite, par_carton, sous_pieces, cartons_par_gros) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "unite, par_carton, sous_pieces, cartons_par_gros, categorie, prix) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite, "
             "emplacement = excluded.emplacement, unite = excluded.unite, par_carton = excluded.par_carton, "
-            "sous_pieces = excluded.sous_pieces, cartons_par_gros = excluded.cartons_par_gros",
+            "sous_pieces = excluded.sous_pieces, cartons_par_gros = excluded.cartons_par_gros, "
+            "categorie = excluded.categorie, prix = excluded.prix",
             (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil,
-             str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros),
+             str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros, categorie, prix),
         )
         n += cur.rowcount
     db().commit()
@@ -221,31 +239,44 @@ PAGE = """<!doctype html>
  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px} @media(max-width:800px){.cols{grid-template-columns:1fr}}
  form.nouveau{display:inline}
  img.mini{height:42px;width:56px;object-fit:cover;border-radius:4px;vertical-align:middle}
+ form.filtre{margin-bottom:12px;font-size:15px} form.filtre select{font-size:15px;padding:4px}
 </style></head><body>
-<header><h1>{{ inv.nom }}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small></header>
+<header><h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small></header>
 <main>
+ <form class="filtre" method="get">Catégorie :
+  <select name="categorie" onchange="this.form.submit()">
+   <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
+   {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
+  </select></form>
  <div class="chiffres">
   <div class="carte"><b>{{ stats.refs }}</b>références</div>
   <div class="carte"><b>{{ stats.pieces }}</b>pièces</div>
+  <div class="carte"><b>{{ euros(stats.valeur) }}</b>valeur du stock{% if stats.sans_prix %} ({{ stats.sans_prix }} saisie(s) sans prix){% endif %}</div>
   <div class="carte"><b>{{ stats.saisies }}</b>saisies</div>
   <div class="carte"><b>{{ stats.appareils }}</b>téléphone(s)</div>
  </div>
  <div class="boutons">
-  <a href="{{ url_for('export', inv_id=inv.id, genre='totaux') }}">⬇ CSV totaux</a>
-  <a href="{{ url_for('export', inv_id=inv.id, genre='emplacements') }}" class="secondaire">⬇ CSV par emplacement</a>
-  <a href="{{ url_for('export', inv_id=inv.id, genre='detail') }}" class="secondaire">⬇ CSV détail</a>
+  <a href="{{ url_for('export', inv_id=inv.id, genre='totaux', categorie=filtre) }}">⬇ CSV totaux</a>
+  <a href="{{ url_for('export', inv_id=inv.id, genre='categories', categorie=filtre) }}" class="secondaire">⬇ CSV par catégorie</a>
+  <a href="{{ url_for('export', inv_id=inv.id, genre='emplacements', categorie=filtre) }}" class="secondaire">⬇ CSV par emplacement</a>
+  <a href="{{ url_for('export', inv_id=inv.id, genre='detail', categorie=filtre) }}" class="secondaire">⬇ CSV détail</a>
   {% if stats_photos %}<a href="{{ url_for('export_photos', inv_id=inv.id) }}" class="secondaire">⬇ Photos ({{ stats_photos }})</a>{% endif %}
   <form class="nouveau" method="post" action="{{ url_for('nouveau') }}"
         onsubmit="var n=prompt('Nom du nouvel inventaire ?','Inventaire du {{ aujourdhui }}'); if(!n) return false; this.nom.value=n;">
    <input type="hidden" name="nom"><button class="secondaire">Nouvel inventaire</button>
   </form>
  </div>
+ {% if par_cat|length > 1 or cat is none %}<h3>Par catégorie</h3>
+ <table><tr><th>Catégorie</th><th>Références</th><th>Total pièces</th><th>Valeur</th><th>Saisies sans prix</th></tr>
+ {% for c in par_cat %}<tr><td><a href="?categorie={{ c.categorie|urlencode }}">{{ c.categorie or "(sans catégorie)" }}</a></td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n"><b>{{ euros(c.valeur) }}</b></td><td class="n">{{ c.sans_prix or "" }}</td></tr>
+ {% else %}<tr><td colspan="5">Aucune saisie pour l'instant</td></tr>{% endfor %}
+ </table>{% endif %}
  <div class="cols">
   <div><h3>Totaux par référence</h3>
-   <table><tr><th>Photo</th><th>Référence</th><th>Gros ctn</th><th>Cartons</th><th>Pièces vrac</th><th>Total pièces</th><th>Saisies</th></tr>
+   <table><tr><th>Photo</th><th>Référence</th><th>Catégorie</th><th>Gros ctn</th><th>Cartons</th><th>Pièces vrac</th><th>Total pièces</th><th>Prix</th><th>Valeur</th></tr>
    {% for t in totaux %}<tr><td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>
-     <td>{{ t.reference }}</td><td class="n">{{ t.gros }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{{ t.nb }}</td></tr>
-   {% else %}<tr><td colspan="7">Aucune saisie pour l'instant</td></tr>{% endfor %}
+     <td>{{ t.reference }}</td><td>{{ t.categorie }}</td><td class="n">{{ t.gros }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{% if t.prix %}{{ euros(t.prix) }}{% endif %}</td><td class="n">{% if t.prix %}{{ euros(t.valeur) }}{% endif %}</td></tr>
+   {% else %}<tr><td colspan="9">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div>
   <div><h3>Dernières saisies</h3>
    <table><tr><th>Heure</th><th>Référence</th><th>Emplacement</th><th>Qté</th><th>Téléphone</th><th></th></tr>
@@ -264,21 +295,47 @@ PAGE = """<!doctype html>
 </main></body></html>"""
 
 
+def filtre_categorie():
+    """?categorie=X : None = toutes (paramètre absent ou « * »), "" = sans catégorie."""
+    c = request.args.get("categorie")
+    return None if c is None or c == "*" else c
+
+
+def condition(inv_id, cat):
+    """Clause WHERE + paramètres pour un inventaire, éventuellement limité à une catégorie."""
+    if cat is None:
+        return "inventaire = ?", (inv_id,)
+    return "inventaire = ? AND categorie = ?", (inv_id, cat)
+
+
 @app.get("/")
 def accueil():
     inv = inventaire_actif()
+    cat = filtre_categorie()
+    where, params = condition(inv["id"], cat)
     stats = db().execute(
         f"SELECT COUNT(DISTINCT reference) refs, COALESCE({PIECES},0) pieces, COUNT(*) saisies, "
-        "COUNT(DISTINCT appareil) appareils FROM saisies WHERE inventaire = ?",
-        (inv["id"],),
+        f"COUNT(DISTINCT appareil) appareils, COALESCE({VALEUR},0) valeur, "
+        f"SUM(CASE WHEN prix > 0 THEN 0 ELSE 1 END) sans_prix FROM saisies WHERE {where}",
+        params,
     ).fetchone()
     totaux = db().execute(
-        f"SELECT reference, {GROS} gros, {CARTONS} cartons, {VRAC} vrac, {PIECES} total, COUNT(*) nb FROM saisies WHERE inventaire = ? "
+        f"SELECT reference, MAX(categorie) categorie, {GROS} gros, {CARTONS} cartons, {VRAC} vrac, {PIECES} total, "
+        f"MAX(prix) prix, {VALEUR} valeur, COUNT(*) nb FROM saisies WHERE {where} "
         "GROUP BY reference ORDER BY reference",
-        (inv["id"],),
+        params,
     ).fetchall()
+    par_cat = db().execute(
+        f"SELECT categorie, COUNT(DISTINCT reference) refs, {PIECES} pieces, {VALEUR} valeur, "
+        "SUM(CASE WHEN prix > 0 THEN 0 ELSE 1 END) sans_prix "
+        f"FROM saisies WHERE {where} GROUP BY categorie ORDER BY categorie = '', categorie",
+        params,
+    ).fetchall()
+    categories = [r[0] for r in db().execute(
+        "SELECT DISTINCT categorie FROM saisies WHERE inventaire = ? ORDER BY categorie = '', categorie", (inv["id"],)
+    )]
     dernieres = db().execute(
-        "SELECT * FROM saisies WHERE inventaire = ? ORDER BY recu DESC, date DESC LIMIT 30", (inv["id"],)
+        f"SELECT * FROM saisies WHERE {where} ORDER BY recu DESC, date DESC LIMIT 30", params
     ).fetchall()
     anciens = db().execute(
         "SELECT i.*, (SELECT COUNT(*) FROM saisies s WHERE s.inventaire = i.id) nb "
@@ -286,13 +343,14 @@ def accueil():
     ).fetchall()
     avec_photo = ids_avec_photo()
     photo_ref, n_photos = {}, 0
-    for r in db().execute("SELECT id, reference FROM saisies WHERE inventaire = ? ORDER BY date DESC", (inv["id"],)):
+    for r in db().execute(f"SELECT id, reference FROM saisies WHERE {where} ORDER BY date DESC", params):
         if r["id"] in avec_photo:
             n_photos += 1
             photo_ref.setdefault(r["reference"], r["id"])  # photo la plus récente de chaque référence
     return render_template_string(
         PAGE, inv=inv, stats=stats, totaux=totaux, dernieres=dernieres, anciens=anciens,
         avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
+        cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -313,41 +371,65 @@ def nouveau():
 @app.get("/export/<int:inv_id>/<genre>.csv")
 def export(inv_id, genre):
     inv = db().execute("SELECT * FROM inventaires WHERE id = ?", (inv_id,)).fetchone()
-    if inv is None or genre not in ("totaux", "detail", "emplacements"):
+    if inv is None or genre not in ("totaux", "detail", "emplacements", "categories"):
         return "Introuvable", 404
+    cat = filtre_categorie()
+    where, params = condition(inv_id, cat)
     sortie = io.StringIO()
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     if genre == "totaux":
-        w.writerow(["reference", "gros_cartons", "cartons", "pieces_vrac", "total_pieces", "nb_saisies"])
+        w.writerow(["reference", "categorie", "gros_cartons", "cartons", "pieces_vrac", "total_pieces",
+                    "prix_unitaire", "valeur", "nb_saisies"])
         for r in db().execute(
-            f"SELECT reference, {GROS}, {CARTONS}, {VRAC}, {PIECES}, COUNT(*) FROM saisies WHERE inventaire = ? "
-            "GROUP BY reference ORDER BY reference", (inv_id,)
+            f"SELECT reference, MAX(categorie), {GROS}, {CARTONS}, {VRAC}, {PIECES}, MAX(prix), {VALEUR}, COUNT(*) "
+            f"FROM saisies WHERE {where} GROUP BY reference ORDER BY reference", params
         ):
-            w.writerow(list(r))
+            l = list(r)
+            w.writerow(l[:6] + [nombre_csv(l[6]) if l[6] else "", nombre_csv(l[7]), l[8]])
+        t = db().execute(f"SELECT {PIECES}, {VALEUR}, COUNT(*) FROM saisies WHERE {where}", params).fetchone()
+        w.writerow(["", "TOTAL", "", "", "", t[0] or 0, "", nombre_csv(t[1]), t[2]])
+    elif genre == "categories":
+        w.writerow(["categorie", "nb_references", "total_pieces", "valeur", "saisies_sans_prix"])
+        for r in db().execute(
+            f"SELECT categorie, COUNT(DISTINCT reference), {PIECES}, {VALEUR}, "
+            f"SUM(CASE WHEN prix > 0 THEN 0 ELSE 1 END) FROM saisies WHERE {where} "
+            "GROUP BY categorie ORDER BY categorie = '', categorie", params
+        ):
+            w.writerow([r[0] or "(sans catégorie)", r[1], r[2], nombre_csv(r[3]), r[4]])
+        t = db().execute(
+            f"SELECT COUNT(DISTINCT reference), {PIECES}, {VALEUR}, SUM(CASE WHEN prix > 0 THEN 0 ELSE 1 END) "
+            f"FROM saisies WHERE {where}", params
+        ).fetchone()
+        w.writerow(["TOTAL", t[0], t[1] or 0, nombre_csv(t[2]), t[3] or 0])
     elif genre == "emplacements":
-        w.writerow(["emplacement", "reference", "gros_cartons", "cartons", "pieces_vrac", "total_pieces"])
+        w.writerow(["emplacement", "reference", "gros_cartons", "cartons", "pieces_vrac", "total_pieces", "valeur"])
         for r in db().execute(
-            f"SELECT emplacement, reference, {GROS}, {CARTONS}, {VRAC}, {PIECES} FROM saisies WHERE inventaire = ? "
-            "GROUP BY emplacement, reference ORDER BY emplacement, reference", (inv_id,)
+            f"SELECT emplacement, reference, {GROS}, {CARTONS}, {VRAC}, {PIECES}, {VALEUR} FROM saisies WHERE {where} "
+            "GROUP BY emplacement, reference ORDER BY emplacement, reference", params
         ):
-            w.writerow(list(r))
+            l = list(r)
+            w.writerow(l[:6] + [nombre_csv(l[6])])
     else:
-        w.writerow(["date", "emplacement", "reference", "unite", "quantite", "cartons_par_gros", "pieces_par_carton",
-                    "total_pieces", "sous_pieces", "source", "telephone", "recu", "photo"])
+        w.writerow(["date", "emplacement", "categorie", "reference", "unite", "quantite", "cartons_par_gros",
+                    "pieces_par_carton", "total_pieces", "sous_pieces", "prix_unitaire", "valeur",
+                    "source", "telephone", "recu", "photo"])
         avec_photo = ids_avec_photo()
         for r in db().execute(
-            "SELECT date, emplacement, reference, "
+            "SELECT date, emplacement, categorie, reference, "
             "CASE unite WHEN 'gros' THEN 'gros carton' WHEN 'carton' THEN 'carton' ELSE 'pièce' END, "
             "quantite, CASE WHEN unite = 'gros' THEN cartons_par_gros END, "
             "CASE WHEN unite IN ('gros', 'carton') THEN par_carton END, "
-            f"{PIECES_LIGNE}, "
-            "sous_pieces, source, appareil, recu, id FROM saisies "
-            "WHERE inventaire = ? ORDER BY date", (inv_id,)
+            f"{PIECES_LIGNE}, sous_pieces, prix, ({PIECES_LIGNE}) * prix, "
+            f"source, appareil, recu, id FROM saisies WHERE {where} ORDER BY date", params
         ):
-            ligne = list(r)
-            ident = ligne.pop()
-            w.writerow(ligne + [nom_photo(r["reference"], ident) if ident in avec_photo else ""])
-    nom = f"{inv['nom']}_{genre}".replace(" ", "_").replace("/", "-")
+            l = list(r)
+            ident = l.pop()
+            prix, valeur = l[10], l[11]
+            l[10] = nombre_csv(prix) if prix else ""
+            l[11] = nombre_csv(valeur) if prix else ""
+            w.writerow(l + [nom_photo(r["reference"], ident) if ident in avec_photo else ""])
+    suffixe = "" if cat is None else "_" + (cat or "sans_categorie")
+    nom = f"{inv['nom']}_{genre}{suffixe}".replace(" ", "_").replace("/", "-").replace('"', "")
     return Response(
         "﻿" + sortie.getvalue(),  # BOM : accents corrects dans Excel
         mimetype="text/csv; charset=utf-8",

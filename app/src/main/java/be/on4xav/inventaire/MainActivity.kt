@@ -31,6 +31,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
+import java.util.Locale
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -114,6 +116,11 @@ class MainActivity : AppCompatActivity() {
     private var modeTexteEmplacement = false
     private var uniteCourante = Entree.PIECE
 
+    // Catégories et prix
+    private var categorieActive: String? = null   // inventaire par catégorie (null = toutes)
+    private var catArticle = ""                   // catégorie de l'article à l'étape 3
+    private var affichees = listOf<Entree>()      // saisies affichées dans la liste (filtrées)
+
     // Etat partagé avec le fil d'analyse caméra
     @Volatile private var modeTexte = false
     @Volatile private var enPause = false          // pas de lecture (étape 3, liste ouverte…)
@@ -146,6 +153,7 @@ class MainActivity : AppCompatActivity() {
         modeTexteArticle = prefs.getBoolean(CLE_MODE_ARTICLE, false)
         modeTexteEmplacement = prefs.getBoolean(CLE_MODE_EMPL, true) // emplacement : texte par défaut
         uniteCourante = Entree.uniteValide(prefs.getString(CLE_UNITE, Entree.PIECE))
+        categorieActive = prefs.getString(CLE_CAT_ACTIVE, null)?.takeIf { it.isNotEmpty() }
 
         adaptateur = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
         b.liste.adapter = adaptateur
@@ -192,6 +200,22 @@ class MainActivity : AppCompatActivity() {
         b.quantite.doAfterTextChanged { majEquivalent() }
         b.parCarton.doAfterTextChanged { majEquivalent() }
         b.cartonsParGros.doAfterTextChanged { majEquivalent() }
+        b.prix.doAfterTextChanged { majValeur() }
+        b.prix.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
+        }
+        b.btnCategorie.setOnClickListener {
+            choisirCategorie("Inventaire de quelle catégorie ?", avecToutes = true, actuelle = categorieActive) { cat ->
+                changerCategorieActive(cat)
+            }
+        }
+        b.btnCatArticle.setOnClickListener {
+            choisirCategorie("Catégorie de $refCourante", avecToutes = false, actuelle = catArticle) { cat ->
+                catArticle = cat.orEmpty()
+                majCatArticle()
+                majRecap()
+            }
+        }
         b.groupeUnite.addOnButtonCheckedListener { _, id, coche ->
             if (!coche) return@addOnButtonCheckedListener
             uniteCourante = when (id) {
@@ -215,6 +239,8 @@ class MainActivity : AppCompatActivity() {
         b.btnNouveau.setOnClickListener { nouvelInventaire() }
         b.btnReglages.setOnClickListener { reglages() }
         b.compteurListe.setOnClickListener { lancerSynchro() }
+        b.btnNonComptes.setOnClickListener { afficherNonComptes() }
+        b.btnCategories.setOnClickListener { gererCategories() }
 
         // Bouton « retour » d'Android : liste → scan, puis étape précédente
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -258,6 +284,10 @@ class MainActivity : AppCompatActivity() {
                 b.quantite.setText("1")
                 b.parCarton.setText(store.parCarton(refCourante)?.toString() ?: "")
                 b.cartonsParGros.setText(store.cartonsParGros(refCourante)?.toString() ?: "")
+                val fiche = store.fiche(refCourante)
+                catArticle = fiche?.categorie?.takeIf { it.isNotEmpty() } ?: categorieActive.orEmpty()
+                b.prix.setText(fiche?.prix?.takeIf { it > 0 }?.let { prixSaisie(it) } ?: "")
+                majCatArticle()
                 b.sousPieces.setText("")
                 b.groupeUnite.check(
                     when (uniteCourante) {
@@ -372,6 +402,39 @@ class MainActivity : AppCompatActivity() {
         }
         b.equivalent.text = texte
         b.equivalent.setTextColor(Color.parseColor(if (ok) "#2E7D32" else "#E07A1F"))
+        majValeur()
+    }
+
+    /** Pièces représentées par la saisie en cours (étape 3). */
+    private fun piecesEnCours(): Int {
+        val q = b.quantite.text?.toString()?.toIntOrNull() ?: 0
+        val pc = b.parCarton.text?.toString()?.toIntOrNull() ?: 0
+        val pg = b.cartonsParGros.text?.toString()?.toIntOrNull() ?: 0
+        return when (uniteCourante) {
+            Entree.GROS -> q * pg * pc
+            Entree.CARTON -> q * pc
+            else -> q
+        }
+    }
+
+    private fun majValeur() {
+        val prix = lirePrix(b.prix.text?.toString())
+        b.valeur.text = when {
+            prix == null -> "Prix invalide"
+            prix <= 0 -> "Prix inconnu (facultatif)"
+            else -> "Valeur : ${euros(piecesEnCours() * prix)}"
+        }
+        b.valeur.setTextColor(Color.parseColor(if (prix != null && prix > 0) "#1F5FAD" else "#9E9E9E"))
+    }
+
+    private fun prixSaisie(v: Double) = String.format(Locale.FRANCE, "%.2f", v)
+
+    private fun majCatArticle() {
+        b.btnCatArticle.text = "Catégorie : ${catArticle.ifEmpty { "(aucune)" }}  ▾"
+    }
+
+    private fun majCategorieBouton() {
+        b.btnCategorie.text = if (categorieActive == null) "Catégorie : toutes  ▾" else "Inventaire de : $categorieActive  ▾"
     }
 
     private fun majRecap() {
@@ -380,6 +443,9 @@ class MainActivity : AppCompatActivity() {
         val sb = StringBuilder()
         sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b><br>")
         sb.append("Article : <b>${html(refCourante)}</b>")
+        val cat = categorieActive
+        if (cat != null && catArticle.isNotEmpty() && catArticle != cat)
+            sb.append("<br><font color='#C62828'>⚠ Article rangé dans « ${html(catArticle)} », pas dans « ${html(cat)} »</font>")
         if (tout.isNotEmpty()) {
             sb.append("<br><font color='#E07A1F'>Déjà compté : ${resumePieces(tout)}")
             if (ici.isNotEmpty() && ici.size < tout.size) sb.append("<br>dont ici : ${resumePieces(ici)}")
@@ -646,12 +712,16 @@ class MainActivity : AppCompatActivity() {
         val pc = if (piece) 0 else b.parCarton.text?.toString()?.toIntOrNull() ?: 0
         if (gros && pg <= 0) { demander(b.cartonsParGros, "Indiquez combien de cartons contient un gros carton"); return }
         if (!piece && pc <= 0) { demander(b.parCarton, "Indiquez combien de pièces contient un carton"); return }
+        val prix = lirePrix(b.prix.text?.toString())
+        if (prix == null) { demander(b.prix, "Prix invalide (exemple : 2,50)"); return }
         if (!piece) store.memoriserConditionnement(refCourante, pc, if (gros) pg else null) // retenu pour la suite
+        store.memoriserFiche(refCourante, catArticle, prix) // catégorie et prix retenus pour l'article
         val sp = if (piece) b.sousPieces.text?.toString()?.toIntOrNull() else null
 
         val nouvelle = Entree(
             InventaireStore.maintenant(), refCourante, q, sourceRef,
-            emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp, cartonsParGros = pg
+            emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp, cartonsParGros = pg,
+            categorie = catArticle, prix = prix
         )
         store.ajouter(nouvelle)
         store.attacherPhotoEnAttente(nouvelle.id)
@@ -659,7 +729,11 @@ class MainActivity : AppCompatActivity() {
             dernierEmplacement = emplCourant
             prefs.edit().putString(CLE_DERNIER_EMPL, emplCourant).apply()
         }
-        Toast.makeText(this, "✔ ${nouvelle.reference} : ${nouvelle.libelleQuantite()}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            "✔ ${nouvelle.reference} : ${nouvelle.libelleQuantite()}" + if (prix > 0) " — ${euros(nouvelle.valeur())}" else "",
+            Toast.LENGTH_SHORT
+        ).show()
 
         // On reste dans le même emplacement : article suivant
         refCourante = ""
@@ -686,9 +760,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Appui court sur une ligne : corriger l'article, l'emplacement ou la quantité. */
     private fun modifier(position: Int) {
-        val index = entrees.size - 1 - position
-        if (index !in entrees.indices) return
-        val e = entrees[index]
+        val e = saisieA(position) ?: return
         val d = resources.displayMetrics.density
         val marge = (16 * d).toInt()
 
@@ -768,6 +840,21 @@ class MainActivity : AppCompatActivity() {
             addView(champParCarton)
             addView(champSousPieces)
         }
+        var catSaisie = e.categorie
+        val btnCatSaisie = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
+        fun majBtnCat() { btnCatSaisie.text = "Catégorie : ${catSaisie.ifEmpty { "(aucune)" }}  ▾" }
+        majBtnCat()
+        btnCatSaisie.setOnClickListener {
+            choisirCategorie("Catégorie", avecToutes = false, actuelle = catSaisie) { c -> catSaisie = c.orEmpty(); majBtnCat() }
+        }
+        val champPrix = EditText(this).apply {
+            hint = "Prix par pièce (€)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789.,")
+            setText(if (e.prix > 0) prixSaisie(e.prix) else "")
+        }
+        boite.addView(btnCatSaisie)
+        boite.addView(champPrix)
         val fichierPhoto = store.photo(e.id)
         if (fichierPhoto.exists()) {
             vignette(fichierPhoto, 800)?.let { bmp ->
@@ -787,7 +874,7 @@ class MainActivity : AppCompatActivity() {
         val dialogue = AlertDialog.Builder(this)
             .setTitle("Corriger la saisie")
             .setMessage("Saisie du ${e.date}")
-            .setView(boite)
+            .setView(ScrollView(this).apply { addView(boite) })
             .setPositiveButton("Enregistrer") { _, _ ->
                 val ref = champRef.text.toString().trim()
                 val empl = champEmpl.text.toString().trim()
@@ -797,17 +884,21 @@ class MainActivity : AppCompatActivity() {
                 val piece = unite == Entree.PIECE
                 val pg = if (unite == Entree.GROS) champParGros.text.toString().toIntOrNull() ?: 0 else 0
                 val pc = if (piece) 0 else champParCarton.text.toString().toIntOrNull() ?: 0
-                if (ref.isEmpty() || q == null || (!piece && pc <= 0) || (unite == Entree.GROS && pg <= 0)) {
-                    Toast.makeText(this, "Référence, quantité ou conditionnement invalide", Toast.LENGTH_LONG).show()
+                val prix = lirePrix(champPrix.text.toString())
+                if (ref.isEmpty() || q == null || prix == null || (!piece && pc <= 0) || (unite == Entree.GROS && pg <= 0)) {
+                    Toast.makeText(this, "Référence, quantité, conditionnement ou prix invalide", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
                 if (!piece) store.memoriserConditionnement(ref, pc, if (unite == Entree.GROS) pg else null)
                 val corrigee = e.copy(
                     reference = ref, emplacement = empl, quantite = q,
                     unite = unite, parCarton = pc, cartonsParGros = pg,
-                    sousPieces = if (piece) champSousPieces.text.toString().toIntOrNull() else null
+                    sousPieces = if (piece) champSousPieces.text.toString().toIntOrNull() else null,
+                    categorie = catSaisie, prix = prix
                 )
                 if (corrigee != e) {
+                    // catégorie et prix : fiche de l'article + toutes ses saisies
+                    store.memoriserFiche(ref, catSaisie, prix)
                     store.modifier(corrigee)
                     rafraichirListe()
                     lancerSynchro()
@@ -825,10 +916,11 @@ class MainActivity : AppCompatActivity() {
         dialogue.show()
     }
 
+    /** Saisie à la ligne [position] de la liste (affichée du plus récent au plus ancien). */
+    private fun saisieA(position: Int): Entree? = affichees.asReversed().getOrNull(position)
+
     private fun supprimer(position: Int) {
-        val index = entrees.size - 1 - position // liste affichée du plus récent au plus ancien
-        if (index !in entrees.indices) return
-        val e = entrees[index]
+        val e = saisieA(position) ?: return
         AlertDialog.Builder(this)
             .setTitle("Supprimer cette saisie ?")
             .setMessage("${e.reference} : ${e.libelleQuantite()}" + (if (e.emplacement.isNotEmpty()) "  @ ${e.emplacement}" else "") + "\n${e.date}")
@@ -843,16 +935,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun rafraichirListe() {
         entrees = store.lire()
+        val cat = categorieActive
+        affichees = if (cat == null) entrees else entrees.filter { it.categorie == cat }
         adaptateur.clear()
-        adaptateur.addAll(entrees.asReversed().map {
+        adaptateur.addAll(affichees.asReversed().map {
             it.reference +
                 (if (it.emplacement.isNotEmpty()) "  @ ${it.emplacement}" else "") +
-                "   ${it.libelleQuantite()}   (${it.date.takeLast(8)})" +
+                "   ${it.libelleQuantite()}" +
+                (if (it.prix > 0) "  = ${euros(it.valeur())}" else "") +
+                "   (${it.date.takeLast(8)})" +
                 (if (store.aPhoto(it.id)) "  📷" else "")
         })
         adaptateur.notifyDataSetChanged()
+        majCategorieBouton()
+        b.titreListe.text = if (cat == null) "Saisies" else "Saisies — $cat"
 
-        val refs = entrees.map { it.reference }.distinct().size
+        val refs = affichees.map { it.reference }.distinct().size
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val nonEnvoyees = entrees.count { !it.envoye }
         val ligneSynchro = when {
@@ -862,22 +960,27 @@ class MainActivity : AppCompatActivity() {
             etatSynchro.isNotEmpty() && etatSynchro != "OK" -> "Raspberry : ⚠ $nonEnvoyees en attente ($etatSynchro)"
             else -> "Raspberry : $nonEnvoyees en attente d'envoi…"
         }
-        val resume = "${entrees.size} saisies — $refs réf. — ${entrees.sumOf { it.pieces() }} pcs"
-        b.compteur.text = "v$version — $resume — $ligneSynchro"
-        b.compteurListe.text = "$resume\n$ligneSynchro"
-        b.btnListe.text = "Liste (${entrees.size})"
+        val sansPrix = affichees.count { it.prix <= 0 }
+        val resume = "${affichees.size} saisies — $refs réf. — ${affichees.sumOf { it.pieces() }} pcs"
+        val valeur = "Valeur : ${euros(affichees.sumOf { it.valeur() })}" + if (sansPrix > 0) " ($sansPrix sans prix)" else ""
+        b.compteur.text = "v$version — $resume — $valeur — $ligneSynchro"
+        b.compteurListe.text = "$resume\n$valeur\n$ligneSynchro"
+        b.btnListe.text = "Liste (${affichees.size})"
     }
 
     // ---------- Export ----------
 
     private fun partager() {
-        if (entrees.isEmpty()) { Toast.makeText(this, "Inventaire vide", Toast.LENGTH_SHORT).show(); return }
-        val fichiers = store.exporter()
+        if (affichees.isEmpty()) { Toast.makeText(this, "Inventaire vide", Toast.LENGTH_SHORT).show(); return }
+        val fichiers = store.exporter(categorieActive)
         val uris = ArrayList<Uri>(fichiers.map { FileProvider.getUriForFile(this, "$packageName.fileprovider", it) })
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = if (fichiers.any { it.extension == "zip" }) "*/*" else "text/csv"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-            putExtra(Intent.EXTRA_SUBJECT, "Inventaire ${InventaireStore.maintenant()}")
+            putExtra(
+                Intent.EXTRA_SUBJECT,
+                "Inventaire ${categorieActive?.let { "$it " } ?: ""}${InventaireStore.maintenant()}"
+            )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(intent, "Envoyer l'inventaire"))
@@ -897,6 +1000,144 @@ class MainActivity : AppCompatActivity() {
                 rafraichirListe()
             }
             .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    // ---------- Catégories ----------
+
+    private fun changerCategorieActive(cat: String?) {
+        categorieActive = cat
+        prefs.edit().putString(CLE_CAT_ACTIVE, cat.orEmpty()).apply()
+        rafraichirListe()
+        if (etape == 3) {
+            if (store.fiche(refCourante)?.categorie.isNullOrEmpty()) { catArticle = cat.orEmpty(); majCatArticle() }
+            majRecap()
+        }
+    }
+
+    /**
+     * Choix d'une catégorie dans la liste, avec « + Nouvelle catégorie… ».
+     * avecToutes = filtre (« Toutes » → null) ; sinon fiche article (« (aucune) » → "").
+     */
+    private fun choisirCategorie(titre: String, avecToutes: Boolean, actuelle: String?, retour: (String?) -> Unit) {
+        val cats = store.categories()
+        val premier = if (avecToutes) "Toutes les catégories" else "(aucune)"
+        val items = listOf(premier) + cats + "+ Nouvelle catégorie…"
+        val coche = when {
+            actuelle.isNullOrEmpty() -> 0
+            else -> cats.indexOf(actuelle).let { if (it >= 0) it + 1 else -1 }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(titre)
+            .setSingleChoiceItems(items.toTypedArray(), coche) { d, i ->
+                d.dismiss()
+                when (i) {
+                    0 -> retour(if (avecToutes) null else "")
+                    items.size - 1 -> nouvelleCategorie { retour(it) }
+                    else -> retour(cats[i - 1])
+                }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun nouvelleCategorie(retour: (String) -> Unit) {
+        val champ = EditText(this).apply {
+            hint = "Nom de la catégorie"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            maxLines = 1
+        }
+        val marge = (16 * resources.displayMetrics.density).toInt()
+        AlertDialog.Builder(this)
+            .setTitle("Nouvelle catégorie")
+            .setView(LinearLayout(this).apply { setPadding(marge, marge / 2, marge, 0); addView(champ) })
+            .setPositiveButton("Créer") { _, _ ->
+                val nom = champ.text.toString().trim()
+                if (nom.isNotEmpty()) { store.ajouterCategorie(nom); retour(nom) }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+        champ.requestFocus()
+    }
+
+    /** Liste des catégories : créer, renommer, supprimer. */
+    private fun gererCategories() {
+        val cats = store.categories()
+        val nb = store.articlesParCategorie()
+        val items = cats.map { "$it   (${nb[it] ?: 0} article${if ((nb[it] ?: 0) > 1) "s" else ""})" }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Catégories")
+            .setPositiveButton("+ Ajouter") { _, _ -> nouvelleCategorie { gererCategories() } }
+            .setNegativeButton("Fermer", null)
+        if (cats.isEmpty()) builder.setMessage("Aucune catégorie pour l'instant.\nAjoutez-en une, ou choisissez-la à l'étape Quantité.")
+        else builder.setItems(items.toTypedArray()) { _, i -> actionCategorie(cats[i]) }
+        builder.show()
+    }
+
+    private fun actionCategorie(cat: String) {
+        AlertDialog.Builder(this)
+            .setTitle(cat)
+            .setItems(arrayOf("Renommer", "Supprimer")) { _, choix ->
+                if (choix == 0) {
+                    val champ = EditText(this).apply { setText(cat); maxLines = 1; selectAll() }
+                    val marge = (16 * resources.displayMetrics.density).toInt()
+                    AlertDialog.Builder(this)
+                        .setTitle("Renommer « $cat »")
+                        .setView(LinearLayout(this).apply { setPadding(marge, marge / 2, marge, 0); addView(champ) })
+                        .setPositiveButton("Renommer") { _, _ ->
+                            val nom = champ.text.toString().trim()
+                            if (nom.isNotEmpty() && nom != cat) {
+                                store.renommerCategorie(cat, nom)
+                                if (categorieActive == cat) changerCategorieActive(nom) else rafraichirListe()
+                                lancerSynchro()
+                            }
+                            gererCategories()
+                        }
+                        .setNegativeButton("Annuler") { _, _ -> gererCategories() }
+                        .show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Supprimer « $cat » ?")
+                        .setMessage("Les articles de cette catégorie deviendront « sans catégorie ». Les saisies ne sont pas supprimées.")
+                        .setPositiveButton("Supprimer") { _, _ ->
+                            store.renommerCategorie(cat, "")
+                            if (categorieActive == cat) changerCategorieActive(null) else rafraichirListe()
+                            lancerSynchro()
+                            gererCategories()
+                        }
+                        .setNegativeButton("Annuler") { _, _ -> gererCategories() }
+                        .show()
+                }
+            }
+            .setNegativeButton("Retour") { _, _ -> gererCategories() }
+            .show()
+    }
+
+    /** Articles connus de la catégorie active qui n'ont pas encore été comptés dans cet inventaire. */
+    private fun afficherNonComptes() {
+        val refs = store.nonComptes(categorieActive)
+        val ou = categorieActive?.let { "de « $it » " } ?: ""
+        if (refs.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Pas encore comptés")
+                .setMessage(
+                    "Tous les articles connus ${ou}ont été comptés ✓\n\n" +
+                        "(L'appli connaît les articles déjà saisis au moins une fois, dans cet inventaire ou un précédent.)"
+                )
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pas encore comptés ${ou}(${refs.size})")
+            .setItems(refs.toTypedArray()) { _, i ->
+                // Compter cet article tout de suite (dans l'emplacement en cours)
+                afficherListe(false)
+                refCourante = refs[i]
+                sourceRef = "manuel"
+                allerEtape(2)
+            }
+            .setNegativeButton("Fermer", null)
             .show()
     }
 
@@ -1011,5 +1252,6 @@ class MainActivity : AppCompatActivity() {
         private const val CLE_MODE_ARTICLE = "mode_texte_article"
         private const val CLE_MODE_EMPL = "mode_texte_emplacement_v2"
         private const val CLE_UNITE = "unite"
+        private const val CLE_CAT_ACTIVE = "categorie_active"
     }
 }

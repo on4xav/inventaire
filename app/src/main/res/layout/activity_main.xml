@@ -35,6 +35,16 @@
                 android:text="Liste" />
         </LinearLayout>
 
+        <!-- Inventaire par catégorie : filtre actif -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCategorie"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textSize="17sp" />
+
         <!-- Les 3 étapes : Emplacement › Article › Quantité -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -441,6 +451,52 @@
                 android:textSize="19sp"
                 android:textStyle="bold" />
 
+            <!-- Fiche article : catégorie et prix (retenus pour la référence) -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCatArticle"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textSize="17sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Prix par pièce (€) :"
+                    android:textSize="18sp" />
+
+                <EditText
+                    android:id="@+id/prix"
+                    android:layout_width="120dp"
+                    android:layout_height="wrap_content"
+                    android:digits="0123456789.,"
+                    android:gravity="center"
+                    android:hint="0,00"
+                    android:imeOptions="actionDone"
+                    android:inputType="numberDecimal"
+                    android:maxLength="10"
+                    android:textSize="20sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/valeur"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textColor="#1F5FAD"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPhoto"
                 style="?attr/materialButtonOutlinedStyle"
@@ -507,6 +563,7 @@
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:id="@+id/titreListe"
                 android:layout_weight="1"
                 android:text="Saisies"
                 android:textColor="#1F5FAD"
@@ -537,6 +594,30 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnNonComptes"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:text="Pas encore comptés" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCategories"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:text="Catégories" />
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"

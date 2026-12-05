@@ -71,9 +71,39 @@ class Synchro(
                 if (code in 200..299) store.marquerPhotoEnvoyee(id)
                 else if (code != 404) return Resultat(false, "Erreur photo $code")
             }
+            // 4) les fiches articles modifiées sur le serveur (nom, catégorie, prix, conditionnement…)
+            recupererArticles(base)
             Resultat(true, "OK")
         } catch (e: Exception) {
             Resultat(false, "Raspberry injoignable")
+        }
+    }
+
+    /** Récupère les fiches modifiées depuis la dernière fois (un ancien serveur sans cette page est ignoré). */
+    private fun recupererArticles(base: String) {
+        val depuis = prefs.getLong(CLE_VERSION_ARTICLES, 0L)
+        val c = URL("$base/api/articles?depuis=$depuis").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 3000
+            c.readTimeout = 10000
+            if (c.responseCode != 200) return
+            val json = JSONObject(c.inputStream.bufferedReader(Charsets.UTF_8).readText())
+            val liste = json.optJSONArray("articles") ?: JSONArray()
+            val fiches = (0 until liste.length()).map { i ->
+                val a = liste.getJSONObject(i)
+                a.optString("reference") to Fiche(
+                    parCarton = a.optInt("par_carton"),
+                    cartonsParGros = a.optInt("cartons_par_gros"),
+                    categorie = a.optString("categorie"),
+                    prix = a.optDouble("prix", 0.0),
+                    nom = a.optString("nom"),
+                    emplacement = a.optString("emplacement")
+                )
+            }.filter { it.first.isNotBlank() }
+            if (fiches.isNotEmpty()) store.appliquerFichesServeur(fiches.toMap())
+            prefs.edit().putLong(CLE_VERSION_ARTICLES, json.optLong("version", depuis)).apply()
+        } finally {
+            c.disconnect()
         }
     }
 
@@ -114,5 +144,6 @@ class Synchro(
     companion object {
         const val CLE_URL = "url_raspberry"
         const val CLE_APPAREIL = "nom_appareil"
+        const val CLE_VERSION_ARTICLES = "version_articles"
     }
 }

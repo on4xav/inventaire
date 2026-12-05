@@ -61,7 +61,9 @@ data class Fiche(
     val parCarton: Int = 0,
     val cartonsParGros: Int = 0,
     val categorie: String = "",
-    val prix: Double = 0.0
+    val prix: Double = 0.0,
+    val nom: String = "",             // désignation (saisie sur le serveur)
+    val emplacement: String = ""      // emplacement habituel (saisi sur le serveur)
 )
 
 private val formatEuros = java.text.DecimalFormat("#,##0.00", java.text.DecimalFormatSymbols(Locale.FRANCE).apply {
@@ -123,7 +125,9 @@ class InventaireStore(private val dossier: File) {
                         c[1].trim().toIntOrNull() ?: 0,
                         c.getOrNull(2)?.trim()?.toIntOrNull() ?: 0,
                         c.getOrNull(3)?.trim().orEmpty(),
-                        c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0
+                        c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0,
+                        c.getOrNull(5)?.trim().orEmpty(),
+                        c.getOrNull(6)?.trim().orEmpty()
                     )
                 }
             }
@@ -138,7 +142,10 @@ class InventaireStore(private val dossier: File) {
     private fun ecrireFiches(m: Map<String, Fiche>) {
         fichierFiches.writeText(
             m.entries.joinToString("") { (ref, f) ->
-                listOf(ref, f.parCarton.toString(), f.cartonsParGros.toString(), f.categorie, f.prix.toString())
+                listOf(
+                    ref, f.parCarton.toString(), f.cartonsParGros.toString(), f.categorie, f.prix.toString(),
+                    f.nom, f.emplacement
+                )
                     .joinToString(";") { champ(it) } + "\n"
             },
             Charsets.UTF_8
@@ -179,6 +186,29 @@ class InventaireStore(private val dossier: File) {
                 if (it.reference == reference) it.copy(categorie = categorie, prix = prix, envoye = false) else it
             })
     }
+
+    /**
+     * Fiches reçues du serveur : elles remplacent celles du téléphone, et la catégorie / le prix
+     * sont reportés sur les saisies de l'inventaire en cours.
+     */
+    @Synchronized
+    fun appliquerFichesServeur(recues: Map<String, Fiche>) {
+        val m = fiches()
+        m.putAll(recues)
+        ecrireFiches(m)
+        recues.values.map { it.categorie }.filter { it.isNotEmpty() }.distinct().forEach { ajouterCategorie(it) }
+        val liste = lire()
+        if (liste.any { e -> recues[e.reference]?.let { it.categorie != e.categorie || it.prix != e.prix } == true })
+            ecrireTout(liste.map { e ->
+                val f = recues[e.reference]
+                if (f != null && (f.categorie != e.categorie || f.prix != e.prix))
+                    e.copy(categorie = f.categorie, prix = f.prix, envoye = false)
+                else e
+            })
+    }
+
+    /** Nom (désignation) d'un article s'il est connu. */
+    fun nom(reference: String): String = fiche(reference)?.nom.orEmpty()
 
     /** Toutes les catégories : créées à la main + celles des fiches, triées. */
     @Synchronized

@@ -443,6 +443,11 @@ class MainActivity : AppCompatActivity() {
         val sb = StringBuilder()
         sb.append("Emplacement : <b>${if (emplCourant.isEmpty()) "(aucun)" else html(emplCourant)}</b><br>")
         sb.append("Article : <b>${html(refCourante)}</b>")
+        val fiche = store.fiche(refCourante)
+        if (!fiche?.nom.isNullOrEmpty()) sb.append("<br><i>${html(fiche!!.nom)}</i>")
+        val habituel = fiche?.emplacement.orEmpty()
+        if (habituel.isNotEmpty() && habituel != emplCourant)
+            sb.append("<br><font color='#757575'>Rangé d'habitude en : ${html(habituel)}</font>")
         val cat = categorieActive
         if (cat != null && catArticle.isNotEmpty() && catArticle != cat)
             sb.append("<br><font color='#C62828'>⚠ Article rangé dans « ${html(catArticle)} », pas dans « ${html(cat)} »</font>")
@@ -938,8 +943,10 @@ class MainActivity : AppCompatActivity() {
         val cat = categorieActive
         affichees = if (cat == null) entrees else entrees.filter { it.categorie == cat }
         adaptateur.clear()
+        val fiches = store.fiches()
         adaptateur.addAll(affichees.asReversed().map {
             it.reference +
+                (fiches[it.reference]?.nom?.takeIf { n -> n.isNotEmpty() }?.let { n -> " – ${n.take(30)}" } ?: "") +
                 (if (it.emplacement.isNotEmpty()) "  @ ${it.emplacement}" else "") +
                 "   ${it.libelleQuantite()}" +
                 (if (it.prix > 0) "  = ${euros(it.valeur())}" else "") +
@@ -1130,7 +1137,7 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Pas encore comptés ${ou}(${refs.size})")
-            .setItems(refs.toTypedArray()) { _, i ->
+            .setItems(refs.map { r -> store.nom(r).let { n -> if (n.isEmpty()) r else "$r – $n" } }.toTypedArray()) { _, i ->
                 // Compter cet article tout de suite (dans l'emplacement en cours)
                 afficherListe(false)
                 refCourante = refs[i]

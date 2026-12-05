@@ -7,6 +7,9 @@ Serveur d'inventaire pour Raspberry Pi (réseau local).
 - Exports CSV (séparateur ';', lisibles dans Excel) : totaux et détail
 - Plusieurs inventaires successifs : bouton "Nouvel inventaire" sur la page
 - Photos des produits : dossier photos/ à côté du script, export en .zip
+- Fiches articles (nom, catégorie, prix, conditionnement, emplacement habituel) modifiables
+  sur la page « Articles » ; les téléphones les récupèrent automatiquement (GET /api/articles)
+- Bouton « Mettre à jour » : git pull du dépôt puis redémarrage automatique du serveur
 
 Base de données : inventaire.db (SQLite) à côté de ce script.
 """
@@ -15,6 +18,10 @@ import io
 import os
 import re
 import sqlite3
+import subprocess
+import sys
+import threading
+import time
 import zipfile
 from datetime import datetime
 
@@ -22,6 +29,7 @@ from flask import (Flask, Response, g, jsonify, redirect, render_template_string
                    send_from_directory, url_for)
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
+DEPOT = os.path.dirname(DOSSIER)  # racine du dépôt git (serveur/ est dedans)
 BASE = os.environ.get("INVENTAIRE_DB", os.path.join(DOSSIER, "inventaire.db"))
 PORT = int(os.environ.get("INVENTAIRE_PORT", "5000"))
 PHOTOS = os.environ.get("INVENTAIRE_PHOTOS", os.path.join(DOSSIER, "photos"))
@@ -119,6 +127,33 @@ def initialiser():
     if "categorie" not in colonnes:
         c.execute("ALTER TABLE saisies ADD COLUMN categorie TEXT NOT NULL DEFAULT ''")
         c.execute("ALTER TABLE saisies ADD COLUMN prix REAL NOT NULL DEFAULT 0")
+    # Fiches articles (référentiel, gardé d'un inventaire à l'autre)
+    nouvelle_table = c.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'articles'"
+    ).fetchone()[0] == 0
+    c.execute(
+        """CREATE TABLE IF NOT EXISTS articles (
+            reference        TEXT PRIMARY KEY,
+            nom              TEXT NOT NULL DEFAULT '',
+            categorie        TEXT NOT NULL DEFAULT '',
+            prix             REAL NOT NULL DEFAULT 0,
+            par_carton       INTEGER NOT NULL DEFAULT 0,
+            cartons_par_gros INTEGER NOT NULL DEFAULT 0,
+            emplacement      TEXT NOT NULL DEFAULT '',   -- emplacement habituel
+            modifie          INTEGER NOT NULL DEFAULT 0  -- horodatage (ms) de la dernière modification
+        )"""
+    )
+    if nouvelle_table:
+        # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
+        maintenant_ms = int(time.time() * 1000)
+        for r in c.execute(
+            "SELECT reference, categorie, prix, MAX(par_carton), MAX(cartons_par_gros) FROM saisies "
+            "GROUP BY reference"
+        ).fetchall():
+            c.execute(
+                "INSERT OR IGNORE INTO articles (reference, categorie, prix, par_carton, cartons_par_gros, modifie) "
+                "VALUES (?, ?, ?, ?, ?, ?)", (r[0], r[1] or "", r[2] or 0, r[3] or 0, r[4] or 0, maintenant_ms)
+            )
     if c.execute("SELECT COUNT(*) FROM inventaires WHERE actif = 1").fetchone()[0] == 0:
         maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         c.execute(
@@ -177,8 +212,48 @@ def recevoir():
              str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros, categorie, prix),
         )
         n += cur.rowcount
+        maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros)
     db().commit()
     return jsonify(ok=True, recues=n)
+
+
+def maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros):
+    """La fiche suit ce que le téléphone envoie (catégorie, prix, conditionnement connu)."""
+    a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
+    maintenant_ms = int(time.time() * 1000)
+    if a is None:
+        db().execute(
+            "INSERT INTO articles (reference, categorie, prix, par_carton, cartons_par_gros, modifie) "
+            "VALUES (?, ?, ?, ?, ?, ?)", (ref, categorie, prix, par_carton, par_gros, maintenant_ms)
+        )
+        return
+    nouveau = {
+        "categorie": categorie,
+        "prix": prix,
+        "par_carton": par_carton or a["par_carton"],
+        "cartons_par_gros": par_gros or a["cartons_par_gros"],
+    }
+    if any(a[k] != v for k, v in nouveau.items()):
+        db().execute(
+            "UPDATE articles SET categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, modifie = ? "
+            "WHERE reference = ?",
+            (nouveau["categorie"], nouveau["prix"], nouveau["par_carton"], nouveau["cartons_par_gros"],
+             maintenant_ms, ref),
+        )
+
+
+@app.get("/api/articles")
+def api_articles():
+    """Fiches articles modifiées depuis ?depuis=<ms> (toutes si absent), pour les téléphones."""
+    try:
+        depuis = int(request.args.get("depuis", "0"))
+    except ValueError:
+        depuis = 0
+    lignes = db().execute(
+        "SELECT * FROM articles WHERE modifie > ? ORDER BY modifie", (depuis,)
+    ).fetchall()
+    version = db().execute("SELECT COALESCE(MAX(modifie), 0) FROM articles").fetchone()[0]
+    return jsonify(version=version, articles=[dict(r) for r in lignes])
 
 
 @app.delete("/api/saisies/<ident>")
@@ -240,8 +315,22 @@ PAGE = """<!doctype html>
  form.nouveau{display:inline}
  img.mini{height:42px;width:56px;object-fit:cover;border-radius:4px;vertical-align:middle}
  form.filtre{margin-bottom:12px;font-size:15px} form.filtre select{font-size:15px;padding:4px}
+ header nav{margin-top:6px;font-size:15px} header nav a{color:#fff;font-weight:600}
+ .bandeau{background:#FFF3CD;border-bottom:1px solid #E0C36A;padding:10px 18px;font-size:15px}
+ .bandeau a{font-weight:600;color:#1F5FAD}
+ .nom{color:#5c6b7a;font-size:13px} a.lien{color:#1F5FAD;text-decoration:none;font-weight:600}
+ form.fiche label{display:block;margin:10px 0 3px;font-weight:600;font-size:14px}
+ form.fiche input,form.fiche select{font-size:16px;padding:7px;width:100%;max-width:420px;box-sizing:border-box}
+ form.fiche button,.gros{margin-top:16px;padding:10px 18px;font-size:16px;border-radius:6px;border:0;
+   background:#1F5FAD;color:#fff;cursor:pointer}
+ .ok{background:#E3F4E6;border:1px solid #9CCFA6;padding:10px 14px;border-radius:6px;margin-bottom:12px}
+ .erreur{background:#FDE7E7;border:1px solid #E5A3A3;padding:10px 14px;border-radius:6px;margin-bottom:12px}
+ pre{background:#1d2733;color:#e9eef6;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
 </style></head><body>
-<header><h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small></header>
+<header><h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small>
+ <nav><a href="{{ url_for('accueil') }}">Inventaire</a> · <a href="{{ url_for('articles') }}">Articles</a> · <a href="{{ url_for('page_maj') }}">Mise à jour</a></nav></header>
+{% if maj.retard %}<div class="bandeau">🔄 Une mise à jour du serveur est disponible ({{ maj.retard }} modification(s)).
+ <a href="{{ url_for('page_maj') }}">Voir / installer</a></div>{% endif %}
 <main>
  <form class="filtre" method="get">Catégorie :
   <select name="categorie" onchange="this.form.submit()">
@@ -275,7 +364,7 @@ PAGE = """<!doctype html>
   <div><h3>Totaux par référence</h3>
    <table><tr><th>Photo</th><th>Référence</th><th>Catégorie</th><th>Gros ctn</th><th>Cartons</th><th>Pièces vrac</th><th>Total pièces</th><th>Prix</th><th>Valeur</th></tr>
    {% for t in totaux %}<tr><td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>
-     <td>{{ t.reference }}</td><td>{{ t.categorie }}</td><td class="n">{{ t.gros }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{% if t.prix %}{{ euros(t.prix) }}{% endif %}</td><td class="n">{% if t.prix %}{{ euros(t.valeur) }}{% endif %}</td></tr>
+     <td><a class="lien" href="{{ url_for('article', ref=t.reference) }}" title="Modifier la fiche">{{ t.reference }}</a>{% if noms.get(t.reference) %}<br><span class="nom">{{ noms[t.reference] }}</span>{% endif %}</td><td>{{ t.categorie }}</td><td class="n">{{ t.gros }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{% if t.prix %}{{ euros(t.prix) }}{% endif %}</td><td class="n">{% if t.prix %}{{ euros(t.valeur) }}{% endif %}</td></tr>
    {% else %}<tr><td colspan="9">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div>
   <div><h3>Dernières saisies</h3>
@@ -351,6 +440,8 @@ def accueil():
         PAGE, inv=inv, stats=stats, totaux=totaux, dernieres=dernieres, anciens=anciens,
         avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
         cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
+        noms={r[0]: r[1] for r in db().execute("SELECT reference, nom FROM articles WHERE nom != ''")},
+        maj=etat_maj(),
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -451,6 +542,268 @@ def export_photos(inv_id):
     nom = f"{inv['nom']}_photos".replace(" ", "_").replace("/", "-")
     return Response(tampon.getvalue(), mimetype="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{nom}.zip"'})
+
+
+# ---------------------------------------------------------------- fiches articles
+
+ENTETE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{titre}</title>""" + \
+    PAGE[PAGE.index("<style>"):PAGE.index("</style>") + 8] + """</head><body>
+<header><h1>{titre}</h1>
+ <nav><a href="/">Inventaire</a> · <a href="/articles">Articles</a> · <a href="/maj">Mise à jour</a></nav></header>
+<main>"""
+
+PAGE_ARTICLES = """
+ {% if message %}<div class="ok">{{ message }}</div>{% endif %}
+ <form class="filtre" method="get">
+  <input name="q" value="{{ q }}" placeholder="Rechercher (référence, nom)" style="font-size:15px;padding:5px;width:240px">
+  Catégorie : <select name="categorie" onchange="this.form.submit()">
+   <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
+   {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
+  </select> <button>OK</button></form>
+ <div class="boutons"><a href="{{ url_for('article', ref='') }}">+ Nouvel article</a></div>
+ <table><tr><th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
+  <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
+ {% for a in liste %}<tr><td><a class="lien" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
+  <td>{{ a.nom }}</td><td>{{ a.categorie }}</td><td class="n">{% if a.prix %}{{ euros(a.prix) }}{% endif %}</td>
+  <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
+  <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
+ {% else %}<tr><td colspan="7">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+ </table>
+ <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.</p>
+</main></body></html>"""
+
+PAGE_ARTICLE = """
+ {% if erreur %}<div class="erreur">{{ erreur }}</div>{% endif %}
+ <form class="fiche" method="post">
+  <label>Référence</label>
+  {% if a.reference %}<input value="{{ a.reference }}" disabled><input type="hidden" name="reference" value="{{ a.reference }}">
+  {% else %}<input name="reference" value="{{ saisie.reference or '' }}" required autofocus>{% endif %}
+  <label>Nom / désignation</label><input name="nom" value="{{ a.nom }}">
+  <label>Catégorie</label>
+  <input name="categorie" value="{{ a.categorie }}" list="liste-categories" placeholder="(aucune)">
+  <datalist id="liste-categories">{% for c in categories %}<option value="{{ c }}">{% endfor %}</datalist>
+  <label>Prix par pièce (€)</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
+  <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
+  <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
+  <label>Emplacement habituel</label><input name="emplacement" value="{{ a.emplacement }}">
+  <button>Enregistrer</button>
+  <p class="nom">La catégorie et le prix sont aussi appliqués aux saisies de l'inventaire en cours.
+   Les téléphones récupèrent la fiche automatiquement.</p>
+ </form>
+ {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
+ <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
+ {% for s in saisies %}<tr><td>{{ s.date }}</td><td>{{ s.emplacement }}</td>
+  <td>{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% endif %}</td>
+  <td class="n">{{ s.pieces }}</td><td class="n">{% if s.prix %}{{ euros(s.valeur) }}{% endif %}</td><td>{{ s.appareil }}</td></tr>{% endfor %}
+ </table>
+ <p class="nom">Pour corriger une quantité comptée, faites-le sur le téléphone (appui court sur la ligne) :
+  c'est lui qui fait foi pour les saisies.</p>{% endif %}
+</main></body></html>"""
+
+
+@app.get("/articles")
+def articles():
+    inv = inventaire_actif()
+    cat = filtre_categorie()
+    q = (request.args.get("q") or "").strip()
+    sql = (f"SELECT a.*, (SELECT {PIECES} FROM saisies s WHERE s.reference = a.reference AND s.inventaire = ?) pieces "
+           "FROM articles a WHERE 1 = 1")
+    params = [inv["id"]]
+    if cat is not None:
+        sql += " AND a.categorie = ?"
+        params.append(cat)
+    if q:
+        sql += " AND (a.reference LIKE ? OR a.nom LIKE ?)"
+        params += [f"%{q}%", f"%{q}%"]
+    liste = db().execute(sql + " ORDER BY a.reference", params).fetchall()
+    categories = [r[0] for r in db().execute(
+        "SELECT DISTINCT categorie FROM articles ORDER BY categorie = '', categorie")]
+    return render_template_string(
+        ENTETE.replace("{titre}", "Articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
+        categories=categories, euros=euros, message=request.args.get("ok"),
+    )
+
+
+@app.route("/article/", defaults={"ref": ""}, methods=["GET", "POST"])
+@app.route("/article/<path:ref>", methods=["GET", "POST"])
+def article(ref):
+    inv = inventaire_actif()
+    categories = [r[0] for r in db().execute(
+        "SELECT DISTINCT categorie FROM articles WHERE categorie != '' ORDER BY categorie")]
+    a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone() if ref else None
+    if ref and a is None:
+        return "Article introuvable", 404
+    erreur = None
+    f = request.form
+    if request.method == "POST":
+        reference = (f.get("reference") or "").strip()[:60]
+        try:
+            prix = float((f.get("prix") or "0").replace(",", ".").replace(" ", "") or 0)
+            par_carton = int(f.get("par_carton") or 0)
+            par_gros = int(f.get("cartons_par_gros") or 0)
+            if prix < 0 or par_carton < 0 or par_gros < 0:
+                raise ValueError
+        except ValueError:
+            erreur = "Prix ou conditionnement invalide (exemple de prix : 2,50)."
+        if not reference:
+            erreur = "La référence est obligatoire."
+        elif not ref and db().execute("SELECT 1 FROM articles WHERE reference = ?", (reference,)).fetchone():
+            erreur = f"L'article {reference} existe déjà."
+        if erreur is None:
+            categorie = (f.get("categorie") or "").strip()[:60]
+            valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), par_carton, par_gros,
+                       (f.get("emplacement") or "").strip()[:60], int(time.time() * 1000))
+            if ref:
+                db().execute(
+                    "UPDATE articles SET nom = ?, categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, "
+                    "emplacement = ?, modifie = ? WHERE reference = ?", valeurs + (reference,))
+            else:
+                db().execute(
+                    "INSERT INTO articles (nom, categorie, prix, par_carton, cartons_par_gros, emplacement, modifie, "
+                    "reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
+            # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
+            db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
+                         (categorie, round(prix, 4), reference, inv["id"]))
+            db().commit()
+            return redirect(url_for("articles", ok=f"Fiche {reference} enregistrée ✓"))
+    fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
+                  "cartons_par_gros": 0, "emplacement": ""}
+    if erreur:  # on réaffiche ce qui a été tapé
+        fiche = dict(fiche)
+        fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros")})
+    prix_txt = f.get("prix") if erreur else (nombre_csv(fiche["prix"]) if fiche["prix"] else "")
+    saisies = db().execute(
+        f"SELECT *, {PIECES_LIGNE} pieces, ({PIECES_LIGNE}) * prix valeur FROM saisies "
+        "WHERE reference = ? AND inventaire = ? ORDER BY date", (ref, inv["id"])
+    ).fetchall() if ref else []
+    titre = f"Article {ref}" if ref else "Nouvel article"
+    return render_template_string(
+        ENTETE.replace("{titre}", titre) + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
+        categories=categories, saisies=saisies, erreur=erreur, euros=euros,
+    )
+
+
+# ---------------------------------------------------------------- mise à jour depuis GitHub
+
+_maj = {"verifie": 0.0, "retard": 0, "erreur": None, "en_cours": False}
+VERIFIER_TOUTES_LES = 15 * 60  # secondes
+
+
+def git(*args, timeout=60):
+    return subprocess.run(["git", "-C", DEPOT, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def depot_git():
+    return os.path.isdir(os.path.join(DEPOT, ".git"))
+
+
+def version_installee():
+    if not depot_git():
+        return "inconnue (pas installé avec git clone)"
+    r = git("log", "-1", "--format=%h — %cd — %s", "--date=format:%d/%m/%Y %H:%M")
+    return r.stdout.strip() or "inconnue"
+
+
+def verifier_maj():
+    """git fetch puis compte les modifications disponibles (appelé en arrière-plan)."""
+    if _maj["en_cours"] or not depot_git():
+        return
+    _maj["en_cours"] = True
+    try:
+        f = git("fetch", "--quiet", "origin")
+        if f.returncode != 0:
+            _maj["erreur"] = f.stderr.strip() or "git fetch a échoué (pas d'Internet ?)"
+        else:
+            r = git("rev-list", "--count", "HEAD..@{u}")
+            _maj["retard"] = int(r.stdout.strip() or 0) if r.returncode == 0 else 0
+            _maj["erreur"] = None if r.returncode == 0 else r.stderr.strip()
+    except Exception as e:  # git absent, délai dépassé…
+        _maj["erreur"] = str(e)
+    finally:
+        _maj["verifie"] = time.time()
+        _maj["en_cours"] = False
+
+
+def etat_maj():
+    """Etat connu ; relance une vérification en arrière-plan si la dernière date de plus de 15 min."""
+    if time.time() - _maj["verifie"] > VERIFIER_TOUTES_LES and not _maj["en_cours"]:
+        threading.Thread(target=verifier_maj, daemon=True).start()
+    return _maj
+
+
+def redemarrer(delai=1.5):
+    """Relance ce même programme (fonctionne qu'il tourne en service systemd ou à la main)."""
+    def _relance():
+        time.sleep(delai)
+        # Ferme le port d'écoute et les fichiers ouverts, sinon le nouveau serveur ne peut pas reprendre le port
+        try:
+            maxfd = os.sysconf("SC_OPEN_MAX")
+        except (ValueError, OSError):
+            maxfd = 4096
+        os.closerange(3, maxfd)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    threading.Thread(target=_relance, daemon=True).start()
+
+
+PAGE_MAJ = """
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ {% if sortie %}<pre>{{ sortie }}</pre>{% endif %}
+ {% if redemarrage %}<p>Le serveur redémarre… cette page se recharge toute seule.</p>
+  <script>setTimeout(function(){ location.href = "/maj"; }, 6000);</script>
+ {% else %}
+ <p><b>Version installée :</b> {{ version }}</p>
+ {% if not git_ok %}<div class="erreur">Ce serveur n'a pas été installé avec <code>git clone</code> :
+  la mise à jour automatique n'est pas possible.</div>
+ {% elif maj.erreur %}<div class="erreur">Vérification impossible : {{ maj.erreur }}</div>
+ {% elif maj.retard %}<div class="bandeau" style="border:1px solid #E0C36A;border-radius:6px;margin-bottom:12px">
+  🔄 {{ maj.retard }} modification(s) disponible(s) sur GitHub.</div>
+  <form method="post" action="{{ url_for('installer_maj') }}"
+        onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').innerText='Installation…';">
+   <button class="gros">Mettre à jour maintenant</button></form>
+ {% elif maj.verifie %}<div class="ok">✓ Le serveur est à jour.</div>{% else %}<p>Vérification en cours…</p>{% endif %}
+ <form method="post" action="{{ url_for('verifier_maintenant') }}"><button class="gros" style="background:#fff;color:#1F5FAD;border:1px solid #1F5FAD">
+  Vérifier maintenant</button></form>
+ <p class="nom">Les données (inventaire.db) et les photos ne sont jamais touchées par une mise à jour.
+  L'appli du téléphone, elle, se met à jour via Obtainium.</p>
+ {% endif %}
+</main></body></html>"""
+
+
+@app.get("/maj")
+def page_maj():
+    return render_template_string(
+        ENTETE.replace("{titre}", "Mise à jour du serveur") + PAGE_MAJ,
+        version=version_installee(), git_ok=depot_git(), maj=etat_maj(),
+        message=None, sortie=None, echec=False, redemarrage=False,
+    )
+
+
+@app.post("/maj/verifier")
+def verifier_maintenant():
+    verifier_maj()
+    return redirect(url_for("page_maj"))
+
+
+@app.post("/maj/installer")
+def installer_maj():
+    def page(**kw):
+        return render_template_string(
+            ENTETE.replace("{titre}", "Mise à jour du serveur") + PAGE_MAJ,
+            version=version_installee(), git_ok=depot_git(), maj=_maj, **kw)
+    if not depot_git():
+        return page(message="Pas de dépôt git.", sortie=None, echec=True, redemarrage=False)
+    try:
+        r = git("pull", "--ff-only", timeout=120)
+    except Exception as e:
+        return page(message="La mise à jour a échoué.", sortie=str(e), echec=True, redemarrage=False)
+    sortie = (r.stdout + r.stderr).strip()
+    if r.returncode != 0:
+        return page(message="La mise à jour a échoué (rien n'a été modifié).", sortie=sortie, echec=True,
+                    redemarrage=False)
+    _maj.update(retard=0, verifie=time.time(), erreur=None)
+    redemarrer()
+    return page(message="Mise à jour installée ✓", sortie=sortie, echec=False, redemarrage=True)
 
 
 initialiser()

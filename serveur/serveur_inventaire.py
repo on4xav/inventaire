@@ -10,6 +10,7 @@ Serveur d'inventaire pour Raspberry Pi (réseau local).
 - Fiches articles (nom, catégorie, prix, conditionnement, emplacement habituel) modifiables
   sur la page « Articles » ; les téléphones les récupèrent automatiquement (GET /api/articles)
 - Bouton « Mettre à jour » : git pull du dépôt puis redémarrage automatique du serveur
+- Page « Maintenance » : logo affiché en haut à droite (dossier donnees/, hors git)
 
 Base de données : inventaire.db (SQLite) à côté de ce script.
 """
@@ -34,6 +35,11 @@ BASE = os.environ.get("INVENTAIRE_DB", os.path.join(DOSSIER, "inventaire.db"))
 PORT = int(os.environ.get("INVENTAIRE_PORT", "5000"))
 PHOTOS = os.environ.get("INVENTAIRE_PHOTOS", os.path.join(DOSSIER, "photos"))
 os.makedirs(PHOTOS, exist_ok=True)
+# Réglages et fichiers propres à l'installation (logo…), jamais écrasés par une mise à jour
+DONNEES = os.environ.get("INVENTAIRE_DONNEES", os.path.join(DOSSIER, "donnees"))
+os.makedirs(DONNEES, exist_ok=True)
+LOGO_FORMATS = {"png", "jpg", "jpeg", "gif", "webp", "svg"}
+LOGO_TAILLE_MAX = 2 * 1024 * 1024
 ID_VALIDE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 # Quantités converties en pièces :
@@ -175,7 +181,8 @@ def liste_categories():
 def menu(actif):
     """Barre de boutons commune à toutes les pages."""
     entrees = [("accueil", "/", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
-               ("categories", "/categories", "🗂️", "Catégories"), ("maj", "/maj", "🔄", "Mise à jour")]
+               ("categories", "/categories", "🗂️", "Catégories"), ("maj", "/maj", "🔄", "Mise à jour"),
+               ("maintenance", "/maintenance", "🛠️", "Maintenance")]
     html = ['<nav class="menu">']
     for cle, lien, icone, libelle in entrees:
         pastille = '<span class="pastille"></span>' if cle == "maj" and _maj["retard"] else ""
@@ -183,6 +190,23 @@ def menu(actif):
                     f'<span class="icone">{icone}</span>{libelle}{pastille}</a>')
     html.append("</nav>")
     return "".join(html)
+
+
+def chemin_logo():
+    """Fichier du logo s'il y en a un (donnees/logo.<ext>)."""
+    for nom in os.listdir(DONNEES):
+        base, _, ext = nom.rpartition(".")
+        if base == "logo" and ext.lower() in LOGO_FORMATS:
+            return os.path.join(DONNEES, nom)
+    return None
+
+
+def logo_html():
+    """Balise du logo pour l'en-tête (version dans l'adresse pour que le navigateur recharge un nouveau logo)."""
+    f = chemin_logo()
+    if not f:
+        return ""
+    return f'<img class="logo" src="/logo?v={int(os.path.getmtime(f))}" alt="Logo">'
 
 
 def inventaire_actif():
@@ -348,6 +372,18 @@ PAGE = """<!doctype html>
  .menu .pastille{position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;
    background:#FF9800;border:2px solid #1F5FAD}
  header{padding-bottom:14px}
+ header::after{content:"";display:block;clear:both}
+ img.logo{float:right;max-height:72px;max-width:220px;margin:0 0 8px 16px;background:#fff;
+   border-radius:8px;padding:5px;box-shadow:0 1px 4px #0003}
+ .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+ .carte-maint{background:#fff;border-radius:10px;padding:16px 18px;box-shadow:0 1px 3px #0002}
+ .carte-maint h3{margin:0 0 4px;font-size:18px} .carte-maint p{margin:4px 0 10px}
+ .apercu{display:flex;align-items:center;justify-content:center;height:110px;border:2px dashed #c9d3df;
+   border-radius:8px;margin:10px 0;background:#f8fafc;color:#8a97a6}
+ .apercu img{max-height:96px;max-width:90%}
+ @media(max-width:600px){img.logo{max-height:44px;max-width:110px;margin-left:10px}}
+ .cartes{align-items:start}
+ .carte-maint.avenir{background:transparent;box-shadow:none;border:2px dashed #c9d3df;color:#8a97a6}
  select{font-size:15px;padding:6px 8px;border:1px solid #b9c4d2;border-radius:6px;background:#fff}
  .ligne-cat{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
  .ligne-cat input{font-size:15px;padding:6px;border:1px solid #b9c4d2;border-radius:6px}
@@ -366,7 +402,7 @@ PAGE = """<!doctype html>
  .erreur{background:#FDE7E7;border:1px solid #E5A3A3;padding:10px 14px;border-radius:6px;margin-bottom:12px}
  pre{background:#1d2733;color:#e9eef6;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
 </style></head><body>
-<header><h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small>
+<header>{{ logo|safe }}<h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small>
  {{ menu|safe }}</header>
 {% if maj.retard %}<div class="bandeau">🔄 Une mise à jour du serveur est disponible ({{ maj.retard }} modification(s)).
  <a href="{{ url_for('page_maj') }}">Voir / installer</a></div>{% endif %}
@@ -478,7 +514,7 @@ def accueil():
         avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
         cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
         noms={r[0]: r[1] for r in db().execute("SELECT reference, nom FROM articles WHERE nom != ''")},
-        maj=etat_maj(), menu=menu("accueil"),
+        maj=etat_maj(), menu=menu("accueil"), logo=logo_html(),
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
 
@@ -586,12 +622,12 @@ def export_photos(inv_id):
 ENTETE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{titre}</title>""" + \
     PAGE[PAGE.index("<style>"):PAGE.index("</style>") + 8] + """</head><body>
-<header><h1>{titre}</h1>
+<header>{logo}<h1>{titre}</h1>
  {nav}</header>
 <main>"""
 
 def entete(titre, actif):
-    return ENTETE.replace("{titre}", titre).replace("{nav}", menu(actif))
+    return ENTETE.replace("{titre}", titre).replace("{nav}", menu(actif)).replace("{logo}", logo_html())
 
 
 PAGE_ARTICLES = """
@@ -814,6 +850,82 @@ def categorie_supprimer():
     c.execute("DELETE FROM categories WHERE nom = ?", (nom,))
     c.commit()
     return redirect(url_for("categories", ok=f"Catégorie « {nom} » supprimée ✓"))
+
+
+# ---------------------------------------------------------------- maintenance
+
+PAGE_MAINTENANCE = """
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ <div class="cartes">
+  <div class="carte-maint">
+   <h3>🖼️ Logo</h3>
+   <p class="nom">Affiché en haut à droite de toutes les pages. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
+   <div class="apercu">{% if logo %}<img src="{{ logo }}" alt="Logo actuel">{% else %}Aucun logo{% endif %}</div>
+   <form method="post" action="/maintenance/logo" enctype="multipart/form-data" class="ligne-cat">
+    <input type="file" name="logo" accept=".png,.jpg,.jpeg,.gif,.webp,.svg,image/*" required>
+    <button class="petit plein">{{ 'Remplacer' if logo else 'Envoyer' }}</button>
+   </form>
+   {% if logo %}<form method="post" action="/maintenance/logo/supprimer" style="margin-top:8px"
+         onsubmit="return confirm('Retirer le logo ?');"><button class="petit rouge">Retirer le logo</button></form>{% endif %}
+  </div>
+  <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
+ </div>
+</main></body></html>"""
+
+
+@app.get("/maintenance")
+def maintenance():
+    f = chemin_logo()
+    return render_template_string(
+        entete("Maintenance", "maintenance") + PAGE_MAINTENANCE,
+        logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
+    )
+
+
+@app.get("/logo")
+def logo():
+    f = chemin_logo()
+    if not f:
+        return "Pas de logo", 404
+    r = send_from_directory(DONNEES, os.path.basename(f), max_age=86400)
+    r.headers["Content-Security-Policy"] = "script-src 'none'"  # un SVG ne peut pas exécuter de script
+    return r
+
+
+@app.post("/maintenance/logo")
+def logo_envoyer():
+    fichier = request.files.get("logo")
+    if fichier is None or not fichier.filename:
+        return redirect(url_for("maintenance", err="Aucun fichier choisi."))
+    ext = fichier.filename.rsplit(".", 1)[-1].lower() if "." in fichier.filename else ""
+    if ext not in LOGO_FORMATS:
+        return redirect(url_for("maintenance", err="Format non accepté (PNG, JPG, GIF, WebP ou SVG)."))
+    donnees = fichier.read(LOGO_TAILLE_MAX + 1)
+    if len(donnees) > LOGO_TAILLE_MAX:
+        return redirect(url_for("maintenance", err="Fichier trop lourd (2 Mo maximum)."))
+    signatures = {"png": [b"\x89PNG"], "jpg": [b"\xff\xd8"], "jpeg": [b"\xff\xd8"], "gif": [b"GIF8"],
+                  "webp": [b"RIFF"]}
+    if ext == "svg":
+        valide = b"<svg" in donnees[:4096].lower()
+    else:
+        valide = any(donnees.startswith(s) for s in signatures[ext])
+    if not valide:
+        return redirect(url_for("maintenance", err="Ce fichier n'est pas une image valide."))
+    for nom in os.listdir(DONNEES):  # un seul logo à la fois
+        if nom.rpartition(".")[0] == "logo":
+            os.remove(os.path.join(DONNEES, nom))
+    with open(os.path.join(DONNEES, f"logo.{ext}"), "wb") as f:
+        f.write(donnees)
+    return redirect(url_for("maintenance", ok="Logo enregistré ✓"))
+
+
+@app.post("/maintenance/logo/supprimer")
+def logo_supprimer():
+    f = chemin_logo()
+    if f:
+        os.remove(f)
+    return redirect(url_for("maintenance", ok="Logo retiré ✓"))
 
 
 # ---------------------------------------------------------------- mise à jour depuis GitHub

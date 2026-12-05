@@ -37,11 +37,25 @@ sudo systemctl status inventaire     # doit afficher "active (running)"
 
 ## Mise à jour
 
+Le plus simple : page **Mise à jour** du site (`http://<nom-du-pi>.local:5000/maj`).
+Le serveur vérifie GitHub toutes les 15 minutes ; quand une nouvelle version existe, un bandeau
+l'indique et le bouton **Mettre à jour maintenant** fait `git pull` puis redémarre le serveur tout seul.
+
+À la main, c'est la même chose :
+
 ```bash
 cd ~/inventaire && git pull && sudo systemctl restart inventaire
 ```
 
 La base `inventaire.db` n'est pas dans git : elle n'est jamais écrasée par une mise à jour.
+
+## Fiches articles
+
+Page **Articles** : chaque référence a une fiche (nom, catégorie, prix par pièce, pièces par carton,
+cartons par gros carton, emplacement habituel), modifiable et créée automatiquement à la première saisie.
+On peut aussi créer un article à l'avance (il apparaît alors dans « Pas encore comptés » sur le téléphone).
+Catégorie et prix modifiés sont appliqués aux saisies de l'inventaire en cours, et les téléphones
+récupèrent les fiches automatiquement.
 
 ## Sur le téléphone
 

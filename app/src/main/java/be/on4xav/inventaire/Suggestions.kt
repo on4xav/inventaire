@@ -50,8 +50,11 @@ class AdaptateurSuggestions(context: Context) :
             texte.setSpan(ForegroundColorSpan(0xFF6B7785.toInt()), debut, texte.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         v.text = texte
-        v.textSize = 18f
+        v.textSize = 21f
         v.maxLines = 2
+        val d = context.resources.displayMetrics.density
+        v.minHeight = (60 * d).toInt()
+        v.setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
         return v
     }
 

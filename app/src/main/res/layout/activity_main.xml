@@ -245,6 +245,9 @@
 
                 <com.google.android.material.textfield.MaterialAutoCompleteTextView
                     android:id="@+id/champ"
+                    android:minHeight="76dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:completionThreshold="1"
@@ -252,7 +255,7 @@
                     android:imeOptions="actionNext"
                     android:inputType="textCapCharacters|textNoSuggestions"
                     android:maxLines="1"
-                    android:textSize="22sp" />
+                    android:textSize="26sp" />
             </com.google.android.material.textfield.TextInputLayout>
 
             <com.google.android.material.button.MaterialButton
@@ -342,13 +345,13 @@
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnMoins"
                     style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="72dp"
-                    android:layout_height="64dp"
+                    android:layout_width="76dp"
+                    android:layout_height="76dp"
                     android:text="−"
                     android:textSize="24sp" />
 
                 <com.google.android.material.textfield.TextInputLayout
-                    android:layout_width="120dp"
+                    android:layout_width="150dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:layout_marginEnd="8dp"
@@ -356,6 +359,9 @@
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/quantite"
+                    android:minHeight="80dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center"
@@ -363,14 +369,14 @@
                         android:inputType="number"
                         android:maxLength="6"
                         android:text="1"
-                        android:textSize="26sp" />
+                        android:textSize="30sp" />
                 </com.google.android.material.textfield.TextInputLayout>
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPlus"
                     style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="72dp"
-                    android:layout_height="64dp"
+                    android:layout_width="76dp"
+                    android:layout_height="76dp"
                     android:text="+"
                     android:textSize="24sp" />
             </LinearLayout>
@@ -392,14 +398,17 @@
 
                 <EditText
                     android:id="@+id/cartonsParGros"
-                    android:layout_width="100dp"
+                    android:minHeight="64dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
+                    android:layout_width="130dp"
                     android:layout_height="wrap_content"
                     android:gravity="center"
                     android:hint="?"
                     android:imeOptions="actionNext"
                     android:inputType="number"
                     android:maxLength="5"
-                    android:textSize="20sp" />
+                    android:textSize="24sp" />
             </LinearLayout>
 
             <!-- Modes gros carton et carton : pièces par carton (mémorisé par référence) -->
@@ -419,14 +428,17 @@
 
                 <EditText
                     android:id="@+id/parCarton"
-                    android:layout_width="100dp"
+                    android:minHeight="64dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
+                    android:layout_width="130dp"
                     android:layout_height="wrap_content"
                     android:gravity="center"
                     android:hint="?"
                     android:imeOptions="actionDone"
                     android:inputType="number"
                     android:maxLength="5"
-                    android:textSize="20sp" />
+                    android:textSize="24sp" />
             </LinearLayout>
 
             <!-- Mode pièce : sous-pièces restantes (facultatif) -->
@@ -446,13 +458,16 @@
 
                 <EditText
                     android:id="@+id/sousPieces"
-                    android:layout_width="100dp"
+                    android:minHeight="64dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
+                    android:layout_width="130dp"
                     android:layout_height="wrap_content"
                     android:gravity="center"
                     android:imeOptions="actionDone"
                     android:inputType="number"
                     android:maxLength="5"
-                    android:textSize="20sp" />
+                    android:textSize="24sp" />
             </LinearLayout>
 
             <TextView
@@ -490,7 +505,10 @@
 
                 <EditText
                     android:id="@+id/prix"
-                    android:layout_width="120dp"
+                    android:minHeight="64dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
+                    android:layout_width="150dp"
                     android:layout_height="wrap_content"
                     android:digits="0123456789.,"
                     android:gravity="center"
@@ -498,7 +516,7 @@
                     android:imeOptions="actionDone"
                     android:inputType="numberDecimal"
                     android:maxLength="10"
-                    android:textSize="20sp" />
+                    android:textSize="24sp" />
             </LinearLayout>
 
             <TextView
@@ -784,12 +802,15 @@
 
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/nouvelEmplacement"
+                    android:minHeight="72dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:imeOptions="actionDone"
                     android:inputType="textCapCharacters|textNoSuggestions"
                     android:maxLines="1"
-                    android:textSize="20sp" />
+                    android:textSize="24sp" />
             </com.google.android.material.textfield.TextInputLayout>
 
             <com.google.android.material.button.MaterialButton

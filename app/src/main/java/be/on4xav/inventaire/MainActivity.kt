@@ -246,6 +246,9 @@ class MainActivity : AppCompatActivity() {
         b.btnSuivant.setOnClickListener { suivant() }
         b.btnListe.setOnClickListener { afficherListe(true) }
         b.btnAccueil.setOnClickListener { afficherPage(Page.ACCUEIL) }
+        // Pavés verts : toucher une étape déjà faite pour la refaire (changer d'emplacement, d'article)
+        b.etape1.setOnClickListener { if (etape > 1) refaireEtape(1) }
+        b.etape2.setOnClickListener { if (etape > 2) refaireEtape(2) }
 
         // --- page accueil
         b.btnAccueilInventaire.setOnClickListener { afficherPage(Page.SCAN) }
@@ -295,6 +298,16 @@ class MainActivity : AppCompatActivity() {
         listeOuverte = true // l'appli démarre sur l'accueil
         allerEtape(1)
         afficherPage(Page.ACCUEIL)
+    }
+
+    /** Revient à une étape déjà faite avec le champ vide, pour saisir une autre valeur. */
+    private var refaireEnCours = false   // champ vidé pour changer : vide + Suivant = on garde l'ancienne valeur
+
+    private fun refaireEtape(n: Int) {
+        allerEtape(n)
+        refaireEnCours = true
+        b.champ.setText("", false) // l'ancienne valeur reste en mémoire tant qu'on n'en choisit pas une autre
+        b.statut.text = if (n == 1) "Choisissez le nouvel emplacement" else "Saisissez l'article"
     }
 
     // ---------- Pages ----------
@@ -438,6 +451,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Etapes ----------
 
     private fun allerEtape(n: Int) {
+        refaireEnCours = false
         if (cameraOuverte) fermerCamera(redonnerFocus = false)
         etape = n
         demandeLecture = false
@@ -540,6 +554,7 @@ class MainActivity : AppCompatActivity() {
         when (etape) {
             1 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
+                if (v.isEmpty() && refaireEnCours) { allerEtape(2); return } // rien choisi : on garde l'emplacement
                 val prepares = store.emplacements()
                 val connu = prepares.firstOrNull { it.equals(v, ignoreCase = true) }
                 if (v.isEmpty() || prepares.isEmpty() || connu != null) {
@@ -560,6 +575,7 @@ class MainActivity : AppCompatActivity() {
             }
             2 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty()
+                if (v.isEmpty() && refaireEnCours && refCourante.isNotEmpty()) { allerEtape(3); return }
                 if (v.isEmpty()) {
                     Toast.makeText(this, "Scannez ou tapez la référence de l'article", Toast.LENGTH_SHORT).show()
                     return
@@ -593,7 +609,7 @@ class MainActivity : AppCompatActivity() {
             }
             v.background = GradientDrawable().apply { cornerRadius = rayon; setColor(fond) }
             v.setTextColor(texte)
-            v.text = if (num < etape) "✓ $libelle\n$valeur" else "${"①②③"[num - 1]} $libelle"
+            v.text = if (num < etape) "✓ $libelle ✎\n$valeur" else "${"①②③"[num - 1]} $libelle"
         }
         pave(b.etape1, 1, "Emplacement", emplCourant.ifEmpty { "(aucun)" })
         pave(b.etape2, 2, "Article", refCourante)

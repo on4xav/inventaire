@@ -232,10 +232,12 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1">
 
-                <com.google.android.material.textfield.TextInputEditText
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
                     android:id="@+id/champ"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:completionThreshold="1"
+                    android:dropDownHeight="wrap_content"
                     android:imeOptions="actionNext"
                     android:inputType="textCapCharacters|textNoSuggestions"
                     android:maxLines="1"

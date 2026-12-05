@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
     private var categorieActive: String? = null   // inventaire par catégorie (null = toutes)
     private var catArticle = ""                   // catégorie de l'article à l'étape 3
     private var affichees = listOf<Entree>()      // saisies affichées dans la liste (filtrées)
+    private lateinit var suggestions: AdaptateurSuggestions
 
     // Etat partagé avec le fil d'analyse caméra
     @Volatile private var modeTexte = false
@@ -179,6 +180,13 @@ class MainActivity : AppCompatActivity() {
         b.btnFermerCamera.setOnClickListener { fermerCamera() }
         b.preview.setOnClickListener { if (cameraPourPhoto) prendrePhoto() else declencherLecture() }
 
+        // Propositions pendant la frappe (référence + nom de l'article, ou emplacements connus)
+        suggestions = AdaptateurSuggestions(this)
+        b.champ.setAdapter(suggestions)
+        b.champ.setOnItemClickListener { _, _, position, _ ->
+            b.champ.setText(suggestions.getItem(position).valeur, false)
+            suivant() // une proposition choisie = on passe directement à l'étape suivante
+        }
         b.champ.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_DONE) { suivant(); true } else false
         }
@@ -270,13 +278,15 @@ class MainActivity : AppCompatActivity() {
             1 -> {
                 b.titreEtape.text = "① Emplacement"
                 b.champLayout.hint = "Emplacement (rayon, étagère…)"
-                b.champ.setText(emplCourant)
+                b.champ.setText(emplCourant, false)
+                suggestions.remplacer(emplacementsConnus())
                 modeTexte = modeTexteEmplacement
             }
             2 -> {
                 b.titreEtape.text = "② Article"
                 b.champLayout.hint = "Référence de l'article"
-                b.champ.setText(refCourante)
+                b.champ.setText(refCourante, false)
+                suggestions.remplacer(articlesConnus())
                 modeTexte = modeTexteArticle
             }
             3 -> {
@@ -329,7 +339,24 @@ class MainActivity : AppCompatActivity() {
         }, 150)
     }
 
+    /** Articles connus (fiches du téléphone et du serveur + références déjà saisies), avec leur nom. */
+    private fun articlesConnus(): List<Suggestion> {
+        val fiches = store.fiches()
+        val refs = (fiches.keys + entrees.map { it.reference }).distinct()
+        return refs.sortedBy { it.lowercase(Locale.FRANCE) }.map { r ->
+            val f = fiches[r]
+            Suggestion(r, listOfNotNull(f?.nom?.takeIf { it.isNotEmpty() }, f?.categorie?.takeIf { it.isNotEmpty() })
+                .joinToString(" · "))
+        }
+    }
+
+    /** Emplacements déjà utilisés ou notés comme emplacement habituel sur les fiches. */
+    private fun emplacementsConnus(): List<Suggestion> =
+        (entrees.map { it.emplacement } + store.fiches().values.map { it.emplacement })
+            .filter { it.isNotBlank() }.distinct().sortedBy { it.lowercase(Locale.FRANCE) }.map { Suggestion(it) }
+
     private fun suivant() {
+        b.champ.dismissDropDown()
         when (etape) {
             1 -> {
                 emplCourant = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement

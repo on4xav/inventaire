@@ -957,7 +957,8 @@ class MainActivity : AppCompatActivity() {
         b.quantite.setSelection(b.quantite.text?.length ?: 0)
     }
 
-    private fun valider() {
+    /** choix : 0 = demander si l'article est déjà compté ici, 1 = ajouter, 2 = remplacer l'ancien comptage */
+    private fun valider(choix: Int = 0) {
         val q = b.quantite.text?.toString()?.toIntOrNull()
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
         if (refCourante.isEmpty()) { allerEtape(2); return }
@@ -978,10 +979,33 @@ class MainActivity : AppCompatActivity() {
         store.memoriserFiche(refCourante, catArticle, prix) // catégorie et prix retenus pour l'article
         val sp = if (piece) b.sousPieces.text?.toString()?.toIntOrNull() else null
 
+        // Article déjà compté à cet emplacement : on demande s'il faut ajouter ou remplacer
+        val anciennes = if (recomptageEnCours != null) emptyList()
+            else entrees.filter { it.reference.equals(refCourante, true) && it.emplacement.equals(emplCourant, true) }
+        if (choix == 0 && anciennes.isNotEmpty()) {
+            val nouvelles = when (uniteCourante) {
+                Entree.GROS -> q * pg * pc
+                Entree.CARTON -> q * pc
+                else -> q
+            }
+            AlertDialog.Builder(this)
+                .setTitle("$refCourante déjà compté ici")
+                .setMessage("À « ${emplCourant.ifEmpty { "sans emplacement" }} », il y a déjà ${anciennes.sumOf { it.pieces() }} pcs " +
+                    "(${anciennes.size} saisie${if (anciennes.size > 1) "s" else ""}).\n\n" +
+                    "Les $nouvelles pcs que vous venez de compter :")
+                .setPositiveButton("REMPLACENT l'ancien comptage") { _, _ -> valider(2) }
+                .setNegativeButton("S'AJOUTENT (pièces en plus)") { _, _ -> valider(1) }
+                .setNeutralButton("Annuler", null)
+                .show()
+            return
+        }
+        if (choix == 2) anciennes.forEach { store.supprimer(it.id) } // le nouveau comptage remplace les anciens
+
         val nouvelle = Entree(
             InventaireStore.maintenant(), refCourante, q, sourceRef,
             emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp, cartonsParGros = pg,
-            categorie = catArticle, prix = prix, recomptage = recomptageEnCours?.id ?: 0
+            categorie = catArticle, prix = prix,
+            recomptage = recomptageEnCours?.id ?: if (choix == 2) Entree.REMPLACE else 0
         )
         store.ajouter(nouvelle)
         val recompte = recomptageEnCours
@@ -1228,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
                 (if (it.prix > 0) "  = ${euros(it.valeur())}" else "") +
                 "   (${it.date.takeLast(8)})" +
                 (if (store.aPhoto(it.id)) "  📷" else "") +
-                (if (it.recomptage > 0) "  🔢 recomptage" else "")
+                (if (it.recomptage > 0) "  🔢 recomptage" else if (it.recomptage < 0) "  ↻ remplace" else "")
         })
         adaptateur.notifyDataSetChanged()
         majCategorieBouton()

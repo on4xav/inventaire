@@ -346,8 +346,10 @@ def stock_actuel(inv_id):
     stock = compte + vendu + transf. Un recomptage remplace tout ce qui précède pour cet article à cet
     emplacement : on ne garde que les saisies et mouvements datés à partir du recomptage ("depuis")."""
     depuis = {}
-    for r in db().execute("SELECT reference, emplacement, MIN(date) FROM saisies WHERE inventaire = ? AND recomptage > 0 "
-                          "GROUP BY reference, emplacement, recomptage", (inv_id,)):
+    # recomptage > 0 : demande de recomptage (peut tenir en plusieurs saisies) ; -1 : « remplace l'ancien comptage »
+    for r in db().execute("SELECT reference, emplacement, MIN(date) FROM saisies WHERE inventaire = ? AND recomptage != 0 "
+                          "GROUP BY reference, emplacement, CASE WHEN recomptage > 0 THEN recomptage ELSE id END",
+                          (inv_id,)):
         cle = (r[0], r[1])
         if r[2] > depuis.get(cle, ""):
             depuis[cle] = r[2]
@@ -495,7 +497,7 @@ def recevoir():
             sous_pieces = int(sp) if sp not in (None, "") else None
             categorie = str(s.get("categorie") or "").strip()[:60]
             prix = max(0.0, float(s.get("prix") or 0))
-            recomptage = max(0, int(s.get("recomptage") or 0))
+            recomptage = max(-1, int(s.get("recomptage") or 0))  # -1 = remplace les comptages précédents
         except (KeyError, ValueError, TypeError):
             continue
         if not ident or not ref:
@@ -514,7 +516,7 @@ def recevoir():
              recomptage),
         )
         n += cur.rowcount
-        if recomptage:  # la demande de recomptage est satisfaite
+        if recomptage > 0:  # la demande de recomptage est satisfaite
             db().execute("UPDATE recomptages SET statut = 'fait', fait = ? WHERE id = ? AND statut = 'ouvert'",
                          (recu, recomptage))
         maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros)
@@ -594,7 +596,7 @@ def api_emplacements():
 def supprimer(ident):
     r = db().execute("SELECT recomptage FROM saisies WHERE id = ?", (ident,)).fetchone()
     cur = db().execute("DELETE FROM saisies WHERE id = ?", (ident,))
-    if r and r[0] and not db().execute("SELECT 1 FROM saisies WHERE recomptage = ?", (r[0],)).fetchone():
+    if r and r[0] and r[0] > 0 and not db().execute("SELECT 1 FROM saisies WHERE recomptage = ?", (r[0],)).fetchone():
         # le recomptage a été effacé sur le téléphone : la demande redevient ouverte
         db().execute("UPDATE recomptages SET statut = 'ouvert', fait = NULL WHERE id = ? AND statut = 'fait'", (r[0],))
     db().commit()
@@ -1226,7 +1228,7 @@ PAGE_ARTICLE = """
  <p class="nom"><a class="lien" href="/stock?transfert={{ a.reference|urlencode }}#transfert">🔁 Transférer vers le magasin</a></p>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
- {% for s in saisies %}<tr><td>{{ s.date }}{% if s.recomptage %} <span class="puce">🔢 recomptage</span>{% endif %}</td><td>{{ s.emplacement }}</td>
+ {% for s in saisies %}<tr><td>{{ s.date }}{% if s.recomptage > 0 %} <span class="puce">🔢 recomptage</span>{% elif s.recomptage < 0 %} <span class="puce">↻ remplace l'ancien comptage</span>{% endif %}</td><td>{{ s.emplacement }}</td>
   <td>{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% endif %}</td>
   <td class="n">{{ s.pieces }}</td><td class="n">{% if s.prix %}{{ euros(s.valeur) }}{% endif %}</td><td>{{ s.appareil }}</td></tr>{% endfor %}
  </table>

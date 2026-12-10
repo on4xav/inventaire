@@ -52,6 +52,7 @@ data class Entree(
     }
 
     companion object {
+        const val REMPLACE = -1                // recomptage : ce comptage remplace les précédents (même article, même emplacement)
         const val GROS = "gros"
         const val CARTON = "carton"
         const val PIECE = "piece"

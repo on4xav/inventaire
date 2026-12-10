@@ -79,8 +79,19 @@ class Synchro(
             // 5) les fiches articles, catégories et emplacements tenus à jour sur le serveur
             recupererArticles(base)
             Resultat(true, "OK")
+        } catch (e: java.net.SocketTimeoutException) {
+            Resultat(false, "Raspberry injoignable : pas de réponse de $base")
+        } catch (e: java.net.ConnectException) {
+            Resultat(false, "Raspberry injoignable : $base refuse la connexion (serveur arrêté ?)")
+        } catch (e: java.net.NoRouteToHostException) {
+            Resultat(false, "Raspberry injoignable : $base introuvable sur ce Wi-Fi")
+        } catch (e: java.net.UnknownHostException) {
+            Resultat(false, "Raspberry injoignable : nom inconnu ($base)")
+        } catch (e: java.io.IOException) {
+            Resultat(false, "Raspberry injoignable ($base) : ${e.javaClass.simpleName} ${e.message.orEmpty().take(60)}")
         } catch (e: Exception) {
-            Resultat(false, "Raspberry injoignable")
+            // pas un problème de réseau : on montre l'erreur pour pouvoir la corriger
+            Resultat(false, "Erreur de synchro : ${e.javaClass.simpleName} ${e.message.orEmpty().take(80)}")
         }
     }
 

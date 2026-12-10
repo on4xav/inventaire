@@ -431,7 +431,32 @@ def liste_emplacements():
     return sorted((r[0] for r in db().execute("SELECT nom FROM emplacements")), key=cle_naturelle)
 
 
+def harmoniser_categories():
+    """Une catégorie écrite autrement sur un article (« Bougies Intérieures » / « Bougies intérieures »,
+    accents, espaces) reprend le nom de la liste des catégories ; une catégorie inconnue y est ajoutée."""
+    connues = {}
+    for (nom,) in db().execute("SELECT nom FROM categories"):
+        connues.setdefault(normaliser_entete(nom), nom)
+    change = False
+    for table in ("articles", "saisies"):
+        for (cat,) in db().execute(f"SELECT DISTINCT categorie FROM {table} WHERE categorie != ''").fetchall():
+            cle = normaliser_entete(cat)
+            if cle not in connues:
+                db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (cat.strip(),))
+                connues[cle] = cat.strip()
+                change = True
+            if connues[cle] != cat:
+                db().execute(f"UPDATE {table} SET categorie = ? WHERE categorie = ?", (connues[cle], cat))
+                if table == "articles":  # les téléphones reprennent la fiche corrigée
+                    db().execute("UPDATE articles SET modifie = ? WHERE categorie = ?",
+                                 (int(time.time() * 1000), connues[cle]))
+                change = True
+    if change:
+        db().commit()
+
+
 def liste_categories():
+    harmoniser_categories()
     return [r[0] for r in db().execute("SELECT nom FROM categories ORDER BY nom COLLATE NOCASE")]
 
 

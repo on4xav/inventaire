@@ -1873,8 +1873,43 @@ PAGE_DEMARRAGE = """
   <a href="/caisse/ventes">🧾 Ventes du jour</a><a href="/articles">🏷️ Articles ({{ nb_articles }})</a>
   <a href="/categories">🗂️ Catégories</a><a href="/emplacements">📍 Emplacements</a>
   <a href="/maintenance">🛠️ Maintenance</a>
+  <a href="/mobile">📱 Compter avec un iPhone / navigateur</a>
  </div>
 </main></body></html>"""
+
+
+# ---------------------------------------------------------------- version web de l'appli (iPhone, tout navigateur)
+
+STATIQUE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+@app.get("/mobile")
+def mobile():
+    """Comptage depuis un navigateur de téléphone (iPhone…) : même déroulé que l'appli Android."""
+    r = send_from_directory(STATIQUE, "mobile.html")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
+
+
+@app.get("/api/mobile")
+def api_mobile():
+    """Tout ce dont la page /mobile a besoin, en une fois."""
+    inv = inventaire_actif()
+    articles = [{k: a[k] for k in ("reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros",
+                                   "code_barre", "emplacement")}
+                for a in db().execute("SELECT * FROM articles ORDER BY reference")]
+    comptes = {}
+    for r in db().execute(f"SELECT id, reference, emplacement, {PIECES_LIGNE} FROM saisies WHERE inventaire = ?",
+                          (inv["id"],)):
+        c = comptes.setdefault(r[1] + "\u0001" + r[2], {"pieces": 0, "ids": []})
+        c["pieces"] += r[3] or 0
+        c["ids"].append(r[0])
+    return jsonify(
+        inventaire=inv["nom"], inventaire_id=inv["id"], articles=articles, emplacements=liste_emplacements(),
+        categories=liste_categories(), comptes=comptes,
+        recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
+                      "motif": r["motif"]} for r in recomptages_ouverts()],
+    )
 
 
 @app.get("/")

@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Inventaire">
+<meta name="theme-color" content="#1f5fbf">
+<link rel="apple-touch-icon" href="/logo">
+<title>Inventaire</title>
+<style>
+:root{--bleu:#1f5fbf;--bleu-f:#174a96;--vert:#2e7d32;--rouge:#c62828;--orange:#ef6c00;--gris:#64748b;--fond:#eef2f7;
+  --bord:#d6deea;--texte:#0f172a;--ombre:0 2px 10px #0f172a14}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--fond);color:var(--texte);font:17px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+header{background:linear-gradient(135deg,var(--bleu),var(--bleu-f));color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 12px;
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px}
+header h1{font-size:20px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header button{background:#ffffff26;color:#fff;border:0;border-radius:10px;padding:9px 12px;font-size:16px;font-weight:600}
+main{padding:12px 12px calc(110px + env(safe-area-inset-bottom));max-width:640px;margin:0 auto}
+.page{display:none}.page.active{display:block}
+.etat{font-size:13px;color:var(--gris);text-align:center;margin:8px 0}
+.etat.mauvais{color:var(--rouge);font-weight:600}
+.gros-bouton{display:flex;align-items:center;gap:14px;width:100%;margin:0 0 12px;padding:20px 18px;border-radius:16px;border:0;
+  background:#fff;box-shadow:var(--ombre);font-size:20px;font-weight:700;color:var(--texte);text-align:left}
+.gros-bouton .ic{font-size:30px}
+.gros-bouton.principal{background:var(--bleu);color:#fff}
+.gros-bouton.alerte{background:var(--rouge);color:#fff}
+.gros-bouton small{display:block;font-weight:500;font-size:14px;opacity:.8}
+.etapes{display:flex;gap:6px;margin-bottom:12px}
+.etape{flex:1;background:#fff;border-radius:12px;padding:8px 6px;text-align:center;box-shadow:var(--ombre);border:2px solid transparent;min-width:0}
+.etape b{display:block;font-size:12px;color:var(--gris);text-transform:uppercase;letter-spacing:.03em}
+.etape span{display:block;font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.etape.courante{border-color:var(--bleu)}
+.etape.faite{background:#e8f5e9;border-color:#a5d6a7}
+.carte{background:#fff;border-radius:16px;box-shadow:var(--ombre);padding:16px;margin-bottom:12px}
+.carte h2{margin:0 0 10px;font-size:22px}
+.ligne-saisie{display:flex;gap:8px}
+input.champ{flex:1;min-width:0;font-size:24px;padding:16px 14px;border:2px solid var(--bord);border-radius:14px;background:#fff;color:var(--texte)}
+input.champ:focus{outline:none;border-color:var(--bleu)}
+.btn{border:0;border-radius:14px;padding:14px 16px;font-size:18px;font-weight:700;background:#e3ebf7;color:var(--bleu)}
+.btn.plein{background:var(--bleu);color:#fff}
+.btn.vert{background:var(--vert);color:#fff}
+.btn.rouge{background:#fdecea;color:var(--rouge)}
+.btn:disabled{opacity:.5}
+.suggestions{margin-top:8px;max-height:46vh;overflow:auto;border-radius:12px}
+.sugg{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #eef2f7;background:#fff;padding:13px 12px;font-size:18px;color:var(--texte)}
+.sugg small{display:block;color:var(--gris);font-size:14px}
+.sugg.nouveau{color:var(--vert);font-weight:700}
+.recap{font-size:18px;margin-bottom:10px}
+.recap b{font-size:22px}
+.unites{display:flex;gap:6px;margin:10px 0}
+.unites button{flex:1;padding:12px 4px;border-radius:12px;border:2px solid var(--bord);background:#fff;font-size:16px;font-weight:700;color:var(--texte)}
+.unites button.actif{border-color:var(--bleu);background:var(--bleu);color:#fff}
+.compteur{display:flex;align-items:center;gap:10px;margin:12px 0}
+.compteur button{width:76px;height:76px;border-radius:18px;border:0;background:#e3ebf7;color:var(--bleu);font-size:40px;font-weight:700}
+.compteur input{flex:1;min-width:0;text-align:center;font-size:44px;font-weight:800;padding:8px;border:2px solid var(--bord);border-radius:16px}
+.equiv{color:var(--gris);text-align:center;margin-bottom:8px}
+.petit-champ{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:15px;color:var(--gris)}
+.petit-champ input{width:90px;font-size:18px;padding:8px;border:2px solid var(--bord);border-radius:10px}
+.bandeau{background:#fdecea;color:#b71c1c;border-radius:12px;padding:12px;margin-bottom:12px;font-weight:600}
+.navigation{position:fixed;left:0;right:0;bottom:0;background:#fff;box-shadow:0 -2px 12px #0f172a1f;padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+  display:none;gap:10px;z-index:15}
+.navigation.visible{display:flex}
+.navigation .btn{flex:1;padding:18px 10px;font-size:20px}
+.navigation .btn.retour{flex:0 0 32%}
+.photo-apercu{max-width:100%;max-height:160px;border-radius:10px;margin-top:8px;display:block}
+.liste-saisie{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #eef2f7}
+.liste-saisie .txt{flex:1;min-width:0}
+.liste-saisie .txt small{display:block;color:var(--gris);font-size:13px}
+.voile{position:fixed;inset:0;background:#0f172a80;display:none;align-items:flex-end;justify-content:center;z-index:50}
+.voile.ouvert{display:flex}
+.fenetre{background:#fff;border-radius:20px 20px 0 0;padding:20px 16px calc(20px + env(safe-area-inset-bottom));width:100%;max-width:640px}
+.fenetre h3{margin:0 0 8px;font-size:21px}
+.fenetre .btn{display:block;width:100%;margin-top:10px;padding:16px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(100px + env(safe-area-inset-bottom));background:#0f172a;color:#fff;
+  padding:12px 18px;border-radius:12px;font-size:16px;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90%;text-align:center}
+.toast.visible{opacity:1}
+.cache{display:none!important}
+#fichier-scan,#fichier-photo{display:none}
+</style>
+</head>
+<body>
+<header>
+ <h1 id="titre">Inventaire</h1>
+ <button id="btn-accueil" class="cache">⌂</button>
+</header>
+<main>
+ <!-- Accueil -->
+ <section class="page active" id="p-accueil">
+  <div class="etat" id="etat-inv">Chargement…</div>
+  <button class="gros-bouton alerte cache" id="btn-recomptages"><span class="ic">⚠</span><span>À recompter <small id="nb-recomptages"></small></span></button>
+  <button class="gros-bouton principal" id="btn-inventaire"><span class="ic">📦</span><span>Faire l'inventaire<small>Emplacement → article → quantité</small></span></button>
+  <button class="gros-bouton" id="btn-mes-saisies"><span class="ic">📋</span><span>Mes saisies<small id="nb-mes-saisies"></small></span></button>
+  <button class="gros-bouton" id="btn-synchro"><span class="ic">🔄</span><span>Synchroniser<small id="etat-synchro"></small></span></button>
+  <button class="gros-bouton" id="btn-nom"><span class="ic">📱</span><span>Nom de cet appareil<small id="nom-appareil"></small></span></button>
+  <p class="etat">Astuce iPhone : bouton Partager → « Sur l'écran d'accueil » pour l'ouvrir comme une appli.</p>
+ </section>
+
+ <!-- Saisie -->
+ <section class="page" id="p-saisie">
+  <div class="etapes">
+   <div class="etape" id="t1"><b>① Emplacement</b><span id="t1v">—</span></div>
+   <div class="etape" id="t2"><b>② Article</b><span id="t2v">—</span></div>
+   <div class="etape" id="t3"><b>③ Quantité</b><span id="t3v">—</span></div>
+  </div>
+  <div class="bandeau cache" id="bandeau-recomptage"></div>
+
+  <div class="carte" id="zone-champ">
+   <h2 id="question">Emplacement ?</h2>
+   <div class="ligne-saisie">
+    <input class="champ" id="champ" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="next">
+    <button class="btn" id="btn-scan" title="Scanner un code-barres">📷</button>
+   </div>
+   <div class="suggestions" id="suggestions"></div>
+  </div>
+
+  <div class="carte cache" id="zone-quantite">
+   <div class="recap" id="recap"></div>
+   <div class="unites" id="unites"></div>
+   <div class="compteur">
+    <button id="moins">−</button>
+    <input id="quantite" type="number" inputmode="numeric" min="0" value="1">
+    <button id="plus">+</button>
+   </div>
+   <div class="equiv" id="equiv"></div>
+   <div class="petit-champ cache" id="zone-pc">Pièces par carton : <input id="par-carton" type="number" inputmode="numeric" min="1"></div>
+   <div class="petit-champ cache" id="zone-pg">Cartons par gros carton : <input id="par-gros" type="number" inputmode="numeric" min="1"></div>
+   <button class="btn" id="btn-photo" style="width:100%;margin-top:8px">📷 Ajouter une photo</button>
+   <img class="photo-apercu cache" id="apercu">
+  </div>
+ </section>
+
+ <!-- Mes saisies -->
+ <section class="page" id="p-liste">
+  <div class="carte"><h2>Mes saisies</h2><div class="etat" id="resume-liste"></div><div id="liste"></div></div>
+ </section>
+</main>
+
+<div class="navigation" id="navigation">
+ <button class="btn retour" id="btn-retour">‹ Retour</button>
+ <button class="btn plein" id="btn-suivant">Suivant ›</button>
+</div>
+
+<div class="voile" id="voile"><div class="fenetre" id="fenetre"></div></div>
+<div class="toast" id="toast"></div>
+<input type="file" id="fichier-scan" accept="image/*" capture="environment">
+<input type="file" id="fichier-photo" accept="image/*" capture="environment">
+<script src="/static/zxing.min.js" defer></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SEP = "\u0001";
+const stock = {   // localStorage peut être indisponible (navigation privée) : on continue en mémoire
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const nouvelId = () => "web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+const maintenant = () => { const d = new Date(), z = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; };
+const norm = s => (s || "").toString().normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+const echapper = s => (s || "").toString().replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+let D = {articles: [], emplacements: [], comptes: {}, recomptages: [], inventaire: ""};
+let enAttente = stock.get("en_attente", []);      // saisies pas encore reçues par le Raspberry
+let suppressions = stock.get("suppressions", []);  // ids à effacer sur le Raspberry
+let mesSaisies = stock.get("mes_saisies", []);     // historique de cet appareil
+let faitsRecomptage = stock.get("recomptages_faits", []);
+let appareil = stock.get("appareil", /iPhone/.test(navigator.userAgent) ? "iPhone" : "Navigateur");
+let etape = 1, empl = "", ref = "", unite = "piece", recomptage = null, photo = null, enligne = true;
+
+function toast(t, ms) { const e = $("toast"); e.textContent = t; e.classList.add("visible");
+  clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("visible"), ms || 2500); }
+function fiche(r) { return D.articles.find(a => a.reference.toLowerCase() === (r || "").toLowerCase()); }
+function sauver() { stock.set("en_attente", enAttente); stock.set("suppressions", suppressions);
+  stock.set("mes_saisies", mesSaisies.slice(-500)); stock.set("recomptages_faits", faitsRecomptage); }
+
+// ---------------------------------------------------------------- échanges avec le Raspberry
+async function charger() {
+  try {
+    const r = await fetch("/api/mobile", {cache: "no-store"});
+    if (!r.ok) throw new Error("erreur " + r.status);
+    D = await r.json();
+    const ouverts = new Set(D.recomptages.map(x => x.id));
+    faitsRecomptage = faitsRecomptage.filter(id => ouverts.has(id));
+    enligne = true;
+  } catch (e) { enligne = false; }
+  sauver(); majAccueil();
+}
+
+async function synchroniser(manuel) {
+  let ok = true;
+  for (const id of [...suppressions]) {
+    try {
+      const r = await fetch("/api/saisies/" + encodeURIComponent(id), {method: "DELETE"});
+      if (r.ok || r.status === 404) suppressions = suppressions.filter(x => x !== id); else ok = false;
+    } catch (e) { ok = false; break; }
+  }
+  if (enAttente.length && ok) {
+    try {
+      const r = await fetch("/api/saisies", {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({appareil, saisies: enAttente})});
+      if (!r.ok) throw new Error();
+      const envoyes = new Set(enAttente.map(s => s.id));
+      enAttente = [];
+      mesSaisies.forEach(s => { if (envoyes.has(s.id)) s.envoye = true; });
+    } catch (e) { ok = false; }
+  }
+  sauver();
+  await charger();
+  ok = ok && enligne;
+  if (manuel) toast(ok ? "✔ Synchronisé avec le Raspberry" : "✖ Raspberry injoignable : les saisies restent sur l'appareil", 3500);
+  majAccueil();
+  return ok;
+}
+setInterval(() => { if (enAttente.length || suppressions.length) synchroniser(false); }, 20000);
+window.addEventListener("online", () => synchroniser(false));
+
+// ---------------------------------------------------------------- pages
+function afficher(page) {
+  ["p-accueil", "p-saisie", "p-liste"].forEach(p => $(p).classList.toggle("active", p === page));
+  $("btn-accueil").classList.toggle("cache", page === "p-accueil");
+  $("navigation").classList.toggle("visible", page === "p-saisie");
+  $("titre").textContent = page === "p-liste" ? "Mes saisies" : page === "p-saisie" ? "Inventaire" : (D.inventaire || "Inventaire");
+  window.scrollTo(0, 0);
+}
+function majAccueil() {
+  $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${D.emplacements.length} emplacements`
+                                      : "⚠ Raspberry injoignable — vérifiez le Wi-Fi";
+  $("etat-inv").className = "etat" + (enligne ? "" : " mauvais");
+  if ($("p-accueil").classList.contains("active")) $("titre").textContent = D.inventaire || "Inventaire";
+  const rc = recomptagesAFaire();
+  $("btn-recomptages").classList.toggle("cache", !rc.length);
+  $("nb-recomptages").textContent = rc.length + " demande(s) du serveur";
+  $("nb-mes-saisies").textContent = mesSaisies.length + " saisie(s)" + (enAttente.length ? ` · ${enAttente.length} pas encore envoyée(s)` : "");
+  $("etat-synchro").textContent = enAttente.length ? `${enAttente.length} saisie(s) en attente d'envoi` : (enligne ? "Tout est envoyé ✓" : "Hors ligne");
+  $("nom-appareil").textContent = appareil;
+}
+const recomptagesAFaire = () => (D.recomptages || []).filter(r => !faitsRecomptage.includes(r.id));
+
+// ---------------------------------------------------------------- étapes
+function allerEtape(n) {
+  etape = n;
+  if (n < 3) recomptage = null;
+  if (n === 1) { ref = ""; }
+  $("zone-champ").classList.toggle("cache", n === 3);
+  $("zone-quantite").classList.toggle("cache", n !== 3);
+  $("question").textContent = n === 1 ? "Emplacement ?" : "Article ?";
+  $("champ").placeholder = n === 1 ? "ex. A-1" : "Référence, nom ou code-barres";
+  $("champ").setAttribute("enterkeyhint", "next");
+  $("btn-suivant").textContent = n === 3 ? "✔ VALIDER" : "Suivant ›";
+  $("btn-suivant").className = "btn " + (n === 3 ? "vert" : "plein");
+  $("btn-retour").textContent = n === 1 ? "⌂ Accueil" : "‹ Retour";
+  majTuiles();
+  $("bandeau-recomptage").classList.toggle("cache", !(recomptage && n === 3));
+  if (recomptage) $("bandeau-recomptage").textContent = `⚠ RECOMPTAGE demandé : comptez TOUT le stock de ${recomptage.reference} à « ${recomptage.emplacement || "sans emplacement"} ». Ce comptage remplacera l'ancien.`;
+  if (n === 3) preparerQuantite();
+  else { $("champ").value = ""; montrerSuggestions(); setTimeout(() => $("champ").focus(), 50); }
+}
+function majTuiles() {
+  const f = fiche(ref);
+  $("t1v").textContent = empl || "—"; $("t2v").textContent = ref || "—";
+  $("t3v").textContent = etape === 3 ? "en cours" : "—";
+  [1, 2, 3].forEach(i => { const t = $("t" + i);
+    t.classList.toggle("courante", i === etape); t.classList.toggle("faite", i < etape); });
+  if (f && f.nom && etape === 3) $("t2v").textContent = ref;
+}
+$("t1").addEventListener("click", () => { if (etape > 1) { empl = ""; allerEtape(1); } });
+$("t2").addEventListener("click", () => { if (etape > 2) allerEtape(2); });
+
+// ---- suggestions (emplacements ou articles)
+function montrerSuggestions() {
+  const q = norm($("champ").value), box = $("suggestions");
+  let html = "";
+  if (etape === 1) {
+    const liste = D.emplacements.filter(e => !q || norm(e).includes(q)).slice(0, 60);
+    html = liste.map(e => `<button class="sugg" data-v="${echapper(e)}">📍 ${echapper(e)}</button>`).join("");
+    const v = $("champ").value.trim();
+    if (v && !D.emplacements.some(e => e.toLowerCase() === v.toLowerCase()))
+      html += `<button class="sugg nouveau" data-v="${echapper(v)}">➕ Créer l'emplacement « ${echapper(v)} »</button>`;
+  } else if (etape === 2) {
+    if (q) {
+      const score = a => norm(a.reference).startsWith(q) ? 0 : norm(a.reference).includes(q) ? 1 :
+                         norm(a.code_barre) === q ? 0 : norm(a.nom).includes(q) ? 2 : 9;
+      const liste = D.articles.map(a => [score(a), a]).filter(x => x[0] < 9).sort((x, y) => x[0] - y[0]).slice(0, 40).map(x => x[1]);
+      html = liste.map(a => `<button class="sugg" data-v="${echapper(a.reference)}"><b>${echapper(a.reference)}</b><small>${echapper(a.nom || "")}${a.categorie ? " · " + echapper(a.categorie) : ""}</small></button>`).join("");
+      const v = $("champ").value.trim();
+      if (v && !fiche(v) && !D.articles.some(a => a.code_barre && a.code_barre === v))
+        html += `<button class="sugg nouveau" data-v="${echapper(v)}">➕ Nouvel article « ${echapper(v)} »</button>`;
+    }
+  }
+  box.innerHTML = html;
+}
+$("champ").addEventListener("input", montrerSuggestions);
+$("champ").addEventListener("focus", montrerSuggestions);
+$("champ").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); suivant(); } });
+$("suggestions").addEventListener("click", e => { const b = e.target.closest(".sugg"); if (!b) return;
+  $("champ").value = b.dataset.v; suivant(); });
+
+function articleDepuis(v) {
+  v = v.trim();
+  const f = fiche(v); if (f) return f.reference;
+  const cb = D.articles.find(a => a.code_barre && a.code_barre === v); if (cb) return cb.reference;
+  const sansZero = D.articles.find(a => a.reference.replace(/^0+/, "") === v.replace(/^0+/, "") && v.replace(/^0+/, ""));
+  if (sansZero) return sansZero.reference;
+  return v;
+}
+
+async function suivant() {
+  if (etape === 1) {
+    const v = $("champ").value.trim();
+    if (!v) { toast("Tapez ou choisissez un emplacement"); return; }
+    const connu = D.emplacements.find(e => e.toLowerCase() === v.toLowerCase());
+    if (connu) empl = connu;
+    else {   // nouvel emplacement : créé tout de suite
+      empl = v; D.emplacements.push(v);
+      try { await fetch("/api/emplacements", {method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({ajouts: [v], suppressions: []})}); } catch (e) {}
+      toast(`📍 Nouvel emplacement « ${v} » créé`);
+    }
+    allerEtape(2);
+  } else if (etape === 2) {
+    const v = $("champ").value.trim();
+    if (!v) { toast("Tapez une référence ou scannez"); return; }
+    ref = articleDepuis(v);
+    allerEtape(3);
+  } else valider(0);
+}
+$("btn-suivant").addEventListener("click", () => suivant());
+$("btn-retour").addEventListener("click", () => {
+  if (etape === 1) { afficher("p-accueil"); majAccueil(); }
+  else allerEtape(etape - 1);
+});
+
+// ---- quantité
+function preparerQuantite() {
+  const f = fiche(ref) || {};
+  $("recap").innerHTML = `📍 ${echapper(empl || "sans emplacement")}<br><b>${echapper(ref)}</b>${f.nom ? " — " + echapper(f.nom) : (fiche(ref) ? "" : " <small style='color:var(--orange)'>(nouvel article)</small>")}`;
+  $("par-carton").value = f.par_carton || ""; $("par-gros").value = f.cartons_par_gros || "";
+  unite = "piece"; $("quantite").value = 1; photo = null;
+  $("apercu").classList.add("cache"); $("btn-photo").textContent = "📷 Ajouter une photo";
+  dessinerUnites();
+}
+function dessinerUnites() {
+  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0;
+  const choix = [["gros", "Gros carton"], ["carton", "Carton"], ["piece", "Pièce"]];
+  $("unites").innerHTML = choix.map(([u, l]) => `<button data-u="${u}" class="${u === unite ? "actif" : ""}">${l}</button>`).join("");
+  $("zone-pc").classList.toggle("cache", unite === "piece");
+  $("zone-pg").classList.toggle("cache", unite !== "gros");
+  const q = +$("quantite").value || 0;
+  const pieces = unite === "gros" ? q * pg * pc : unite === "carton" ? q * pc : q;
+  $("equiv").textContent = unite === "piece" ? "" : (pieces ? `= ${pieces} pièce(s)` : "Indiquez le conditionnement");
+  $("t3v").textContent = q + (unite === "piece" ? " pc" : unite === "carton" ? " ctn" : " gros");
+}
+$("unites").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; unite = b.dataset.u; dessinerUnites(); });
+["par-carton", "par-gros", "quantite"].forEach(id => $(id).addEventListener("input", dessinerUnites));
+$("moins").addEventListener("click", () => { $("quantite").value = Math.max(0, (+$("quantite").value || 0) - 1); dessinerUnites(); });
+$("plus").addEventListener("click", () => { $("quantite").value = (+$("quantite").value || 0) + 1; dessinerUnites(); });
+$("quantite").addEventListener("focus", () => $("quantite").select());
+
+function piecesDe(s) { return s.unite === "gros" ? s.quantite * s.cartons_par_gros * s.par_carton
+                              : s.unite === "carton" ? s.quantite * s.par_carton : s.quantite; }
+
+function fenetre(html) { $("toast").classList.remove("visible"); $("fenetre").innerHTML = html; $("voile").classList.add("ouvert"); }
+function fermer() { $("voile").classList.remove("ouvert"); }
+$("voile").addEventListener("click", e => { if (e.target.id === "voile") fermer(); });
+
+async function valider(choix) {
+  const q = parseInt($("quantite").value, 10);
+  if (!(q >= 0)) { toast("Quantité invalide"); return; }
+  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0;
+  if (unite !== "piece" && !pc) { toast("Indiquez le nombre de pièces par carton"); return; }
+  if (unite === "gros" && !pg) { toast("Indiquez le nombre de cartons par gros carton"); return; }
+  const f = fiche(ref) || {};
+  const s = {id: nouvelId(), date: maintenant(), reference: ref, quantite: q, source: "web", emplacement: empl,
+             unite, par_carton: pc, cartons_par_gros: pg, categorie: f.categorie || "", prix: f.prix || 0,
+             sous_pieces: null, recomptage: recomptage ? recomptage.id : 0};
+  const deja = (D.comptes || {})[ref + SEP + empl];
+  const enAttenteIci = enAttente.filter(x => x.reference.toLowerCase() === ref.toLowerCase() && x.emplacement === empl);
+  const total = (deja ? deja.pieces : 0) + enAttenteIci.reduce((t, x) => t + piecesDe(x), 0);
+  if (!recomptage && choix === 0 && (deja || enAttenteIci.length)) {
+    fenetre(`<h3>${echapper(ref)} déjà compté ici</h3>
+      <p>À « ${echapper(empl || "sans emplacement")} », il y a déjà <b>${total} pcs</b>.<br>Les ${piecesDe(s)} pcs que vous venez de compter :</p>
+      <button class="btn plein" id="f-remplacer">REMPLACENT l'ancien comptage</button>
+      <button class="btn" id="f-ajouter">S'AJOUTENT (pièces en plus)</button>
+      <button class="btn rouge" id="f-annuler">Annuler</button>`);
+    $("f-remplacer").onclick = () => { fermer(); valider(2); };
+    $("f-ajouter").onclick = () => { fermer(); valider(1); };
+    $("f-annuler").onclick = fermer;
+    return;
+  }
+  if (choix === 2) {   // remplacer : les anciennes saisies de cet article à cet emplacement sont effacées
+    s.recomptage = -1;
+    (deja ? deja.ids : []).forEach(id => { if (!suppressions.includes(id)) suppressions.push(id); });
+    const ids = new Set(enAttenteIci.map(x => x.id));
+    enAttente = enAttente.filter(x => !ids.has(x.id));
+    mesSaisies = mesSaisies.filter(x => !(deja && deja.ids.includes(x.id)) && !ids.has(x.id));
+    if (D.comptes) delete D.comptes[ref + SEP + empl];
+  }
+  enAttente.push(s);
+  mesSaisies.push({...s, nom: f.nom || "", envoye: false});
+  if (recomptage) faitsRecomptage.push(recomptage.id);
+  const rc = recomptage;
+  sauver();
+  const ph = photo;
+  toast(`✔ ${ref} : ${piecesDe(s)} pc enregistré(s)`);
+  await synchroniser(false);
+  // compte local à jour (pour la question « déjà compté ici »)
+  if (!enAttente.some(x => x.id === s.id)) {
+    const c = (D.comptes[ref + SEP + empl] = D.comptes[ref + SEP + empl] || {pieces: 0, ids: []});
+    if (!c.ids.includes(s.id)) { c.ids.push(s.id); c.pieces += piecesDe(s); }
+    if (ph) envoyerPhoto(s.id, ph);
+  } else if (ph) toast("Saisie gardée sur l'appareil (Raspberry injoignable) ; la photo n'a pas pu être envoyée", 4000);
+  if (rc) { afficher("p-accueil"); majAccueil(); if (recomptagesAFaire().length) choisirRecomptage(); return; }
+  ref = ""; allerEtape(2);
+}
+
+// ---------------------------------------------------------------- photos et code-barres (appareil photo)
+function chargerImage(fichier, maxi) {
+  return new Promise((ok, ko) => {
+    const url = URL.createObjectURL(fichier), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxi / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); ko(new Error("image illisible")); };
+    img.src = url;
+  });
+}
+$("btn-photo").addEventListener("click", () => $("fichier-photo").click());
+$("fichier-photo").addEventListener("change", async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try {
+    const c = await chargerImage(f, 1600);
+    photo = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.85));
+    $("apercu").src = URL.createObjectURL(photo); $("apercu").classList.remove("cache");
+    $("btn-photo").textContent = "📷 Photo prise ✓ (refaire)";
+  } catch (err) { toast("Photo illisible"); }
+});
+async function envoyerPhoto(id, blob) {
+  try {
+    const r = await fetch("/api/photos/" + encodeURIComponent(id), {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: blob});
+    if (!r.ok) throw new Error();
+  } catch (e) { toast("La photo n'a pas pu être envoyée"); }
+}
+
+$("btn-scan").addEventListener("click", () => $("fichier-scan").click());
+$("fichier-scan").addEventListener("change", async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  if (!window.ZXing) { toast("Lecteur de code-barres pas encore chargé, réessayez"); return; }
+  toast("🔍 Lecture du code-barres…", 8000);
+  try {
+    let code = null;
+    for (const taille of [1400, 2200, 900]) {   // plusieurs tailles : petits ou grands codes
+      const c = await chargerImage(f, taille);
+      try {
+        const hints = new Map(); hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+        const reader = new ZXing.BrowserMultiFormatReader(hints);
+        const res = await reader.decodeFromImageUrl(c.toDataURL("image/jpeg", 0.92));
+        code = res.getText(); break;
+      } catch (err) { /* essayer la taille suivante */ }
+    }
+    if (!code) { toast("✖ Aucun code-barres lu : rapprochez-vous, bien à plat et net", 3500); return; }
+    $("champ").value = code; toast("✔ Code lu : " + code); suivant();
+  } catch (err) { toast("✖ Image illisible"); }
+});
+
+// ---------------------------------------------------------------- recomptages
+function choisirRecomptage() {
+  const liste = recomptagesAFaire();
+  if (!liste.length) return;
+  fenetre(`<h3>⚠ À recompter (${liste.length})</h3>` + liste.map(r => { const f = fiche(r.reference) || {};
+      return `<button class="sugg" data-id="${r.id}"><b>${echapper(r.reference)}</b>${f.nom ? " — " + echapper(f.nom) : ""}<small>📍 ${echapper(r.emplacement || "sans emplacement")}${r.motif ? " · " + echapper(r.motif) : ""}</small></button>`; }).join("")
+    + `<button class="btn rouge" id="f-plus-tard">Plus tard</button>`);
+  $("f-plus-tard").onclick = fermer;
+  $("fenetre").querySelectorAll(".sugg").forEach(b => b.onclick = () => {
+    const r = liste.find(x => String(x.id) === b.dataset.id); fermer();
+    empl = r.emplacement; ref = r.reference; afficher("p-saisie"); recomptage = r; allerEtape(3);
+  });
+}
+
+// ---------------------------------------------------------------- mes saisies
+function dessinerListe() {
+  const l = [...mesSaisies].reverse();
+  $("resume-liste").textContent = `${l.length} saisie(s) sur cet appareil` + (enAttente.length ? ` · ${enAttente.length} pas encore envoyée(s)` : "");
+  $("liste").innerHTML = l.map(s => `<div class="liste-saisie"><div class="txt"><b>${echapper(s.reference)}</b> — ${piecesDe(s)} pc
+      ${s.unite !== "piece" ? `<small>${s.quantite} ${s.unite === "gros" ? "gros carton(s)" : "carton(s)"}</small>` : ""}
+      <small>📍 ${echapper(s.emplacement || "—")} · ${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${s.date.slice(11, 16)}
+      ${s.recomptage > 0 ? " · 🔢 recomptage" : s.recomptage < 0 ? " · ↻ remplace" : ""}${enAttente.some(x => x.id === s.id) ? " · ⏳ à envoyer" : ""}</small></div>
+      <button class="btn" data-mod="${s.id}">✎</button><button class="btn rouge" data-sup="${s.id}">🗑</button></div>`).join("")
+    || `<p class="etat">Aucune saisie faite depuis cet appareil.</p>`;
+}
+$("liste").addEventListener("click", e => {
+  const sup = e.target.closest("[data-sup]"), mod = e.target.closest("[data-mod]");
+  if (sup) {
+    const id = sup.dataset.sup, s = mesSaisies.find(x => x.id === id);
+    fenetre(`<h3>Supprimer cette saisie ?</h3><p>${echapper(s.reference)} — ${piecesDe(s)} pc à « ${echapper(s.emplacement || "—")} »</p>
+      <button class="btn rouge" id="f-oui">🗑 Supprimer</button><button class="btn" id="f-non">Annuler</button>`);
+    $("f-non").onclick = fermer;
+    $("f-oui").onclick = async () => {
+      fermer();
+      if (enAttente.some(x => x.id === id)) enAttente = enAttente.filter(x => x.id !== id);
+      else if (!suppressions.includes(id)) suppressions.push(id);
+      mesSaisies = mesSaisies.filter(x => x.id !== id);
+      sauver(); dessinerListe(); await synchroniser(false); dessinerListe();
+    };
+  }
+  if (mod) {
+    const id = mod.dataset.mod, s = mesSaisies.find(x => x.id === id);
+    fenetre(`<h3>Corriger ${echapper(s.reference)}</h3><p>📍 ${echapper(s.emplacement || "—")} — quantité en ${s.unite === "gros" ? "gros cartons" : s.unite === "carton" ? "cartons" : "pièces"} :</p>
+      <div class="compteur"><button id="f-m">−</button><input id="f-q" type="number" inputmode="numeric" value="${s.quantite}"><button id="f-p">+</button></div>
+      <button class="btn vert" id="f-ok">✔ Enregistrer</button><button class="btn" id="f-non">Annuler</button>`);
+    $("f-m").onclick = () => $("f-q").value = Math.max(0, (+$("f-q").value || 0) - 1);
+    $("f-p").onclick = () => $("f-q").value = (+$("f-q").value || 0) + 1;
+    $("f-non").onclick = fermer;
+    $("f-ok").onclick = async () => {
+      const q = parseInt($("f-q").value, 10); if (!(q >= 0)) return;
+      fermer(); s.quantite = q; s.envoye = false;
+      const { nom, envoye, ...envoi } = s;   // même id renvoyé = saisie corrigée sur le Raspberry
+      enAttente = enAttente.filter(x => x.id !== id); enAttente.push(envoi);
+      sauver(); dessinerListe(); await synchroniser(false); dessinerListe();
+    };
+  }
+});
+
+// ---------------------------------------------------------------- accueil
+$("btn-inventaire").addEventListener("click", () => { afficher("p-saisie"); allerEtape(empl ? 2 : 1); });
+$("btn-mes-saisies").addEventListener("click", () => { afficher("p-liste"); dessinerListe(); });
+$("btn-synchro").addEventListener("click", () => synchroniser(true));
+$("btn-recomptages").addEventListener("click", choisirRecomptage);
+$("btn-accueil").addEventListener("click", () => { afficher("p-accueil"); majAccueil(); });
+$("btn-nom").addEventListener("click", () => {
+  fenetre(`<h3>Nom de cet appareil</h3><p class="etat" style="text-align:left">Affiché à côté des saisies sur le serveur.</p>
+    <input class="champ" id="f-nom" value="${echapper(appareil)}" style="width:100%">
+    <button class="btn vert" id="f-ok">Enregistrer</button><button class="btn" id="f-non">Annuler</button>`);
+  $("f-non").onclick = fermer;
+  $("f-ok").onclick = () => { appareil = $("f-nom").value.trim().slice(0, 60) || appareil; stock.set("appareil", appareil); fermer(); majAccueil(); };
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) synchroniser(false); });
+
+majAccueil();
+synchroniser(false);
+</script>
+</body>
+</html>

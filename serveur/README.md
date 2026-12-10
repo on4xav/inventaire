@@ -79,3 +79,10 @@ et partent automatiquement dès que le Pi est de nouveau joignable (essai toutes
 
 Le téléphone et le Pi doivent être sur le même réseau Wi-Fi (certains Wi-Fi « invités »
 bloquent la découverte entre appareils).
+
+## Compter avec un iPhone (ou n'importe quel téléphone)
+
+Ouvrir `http://inventaire.local:5000/mobile` dans Safari, puis Partager → « Sur l'écran d'accueil ».
+Même déroulé que l'appli Android : emplacement → article → quantité, scan du code-barres par photo,
+photo du produit, « remplacer / ajouter », recomptages. Les saisies non envoyées restent sur le téléphone
+et partent dès que le Raspberry répond.

@@ -692,6 +692,10 @@ PAGE = """<!doctype html>
  .bloc{background:#fff;border-radius:14px;box-shadow:var(--ombre);margin-bottom:22px;overflow:hidden}
  .form-transfert{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
  .form-transfert.grand select,.form-transfert.grand input{font-size:17px;min-height:46px}
+ .sens{display:flex;gap:8px;padding:14px 18px 0;flex-wrap:wrap}
+ .sens button{padding:10px 18px;border-radius:999px;border:1px solid #c9d6e8;background:#fff;color:var(--bleu);font-weight:700;
+   font-size:15px;cursor:pointer;font-family:inherit}
+ .sens button.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
  .tr-dispo{padding:0 18px 16px;font-size:15.5px;min-height:20px}
  .form-transfert label{font-weight:700;font-size:13px;color:var(--gris)}
  .form-transfert select,.form-transfert input{margin-top:4px;min-height:40px}
@@ -2431,7 +2435,8 @@ def stock_transfert():
                        recompter=bool(db().execute("SELECT 1 FROM recomptages WHERE reference = ? AND emplacement = ? "
                                                    "AND statut = 'ouvert'", (ref, destination)).fetchone())), \
             (200 if ok else 400)
-    return redirect(url_for("page_transfert", **({"ok": message} if ok else {"err": message, "ref": ref})))
+    sens = {"sens": "depuis"} if d.get("sens") == "depuis" else {}
+    return redirect(url_for("page_transfert", **({"ok": message} if ok else {"err": message, "ref": ref}), **sens))
 
 
 @app.get("/api/stock/<path:ref>")
@@ -2443,7 +2448,8 @@ def api_stock_article(ref):
     stocks = [{"emplacement": e, "stock": v["stock"]} for (r, e), v in stock_actuel(inventaire_actif()["id"]).items()
               if r == ref]
     stocks.sort(key=lambda x: cle_naturelle(x["emplacement"]))
-    return jsonify(ok=True, reference=a["reference"], nom=a["nom"], stocks=stocks,
+    habituel = db().execute("SELECT emplacement FROM articles WHERE reference = ?", (ref,)).fetchone()[0]
+    return jsonify(ok=True, reference=a["reference"], nom=a["nom"], stocks=stocks, emplacement_habituel=habituel,
                    emplacements=liste_emplacements(), magasin=reglage("emplacement_caisse"))
 
 
@@ -2735,15 +2741,20 @@ PAGE_TRANSFERT = """
  {% if not magasin %}<div class="erreur">⚠ L'emplacement du magasin (caisse) n'est pas défini :
   <a class="lien" href="/maintenance">le définir dans Maintenance</a>.</div>{% endif %}
  <section class="bloc" id="transfert"><div class="bloc-titre"><h3>🔁 Transférer des pièces</h3>
-  <span class="nom" style="margin-left:auto">Par défaut vers le magasin « {{ magasin or '—' }} »</span></div>
+  <span class="nom" style="margin-left:auto">Magasin : « {{ magasin or '—' }} »</span></div>
+  <div class="sens">
+   <button type="button" data-sens="vers" class="{{ '' if sens == 'depuis' else 'actif' }}">➡ Réserve → magasin</button>
+   <button type="button" data-sens="depuis" class="{{ 'actif' if sens == 'depuis' else '' }}">⬅ Magasin → réserve</button>
+  </div>
   <form method="post" action="/stock/transfert" class="form-transfert grand">
+   <input type="hidden" name="sens" id="tr-sens" value="{{ sens }}">
    <label>Article<br><input class="recherche" name="reference" id="tr-ref" list="tr-articles" required value="{{ ref }}"
      placeholder="Référence" style="min-width:200px" autocomplete="off" {% if not ref %}autofocus{% endif %}></label>
    <datalist id="tr-articles">{% for r, n in refs %}<option value="{{ r }}">{{ n }}</option>{% endfor %}</datalist>
    <label>Depuis<br><select name="source" id="tr-source" required>
-    {% for e in emplacements if e != magasin %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}</option>{% endfor %}</select></label>
-   <label>Vers<br><select name="destination">
-    {% for e in emplacements %}<option value="{{ e }}" {% if e == magasin %}selected{% endif %}>{{ e or "(sans emplacement)" }}{{ " (magasin)" if e == magasin else "" }}</option>{% endfor %}</select></label>
+    {% for e in emplacements %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}{{ " (magasin)" if e == magasin and magasin else "" }}</option>{% endfor %}</select></label>
+   <label>Vers<br><select name="destination" id="tr-dest">
+    {% for e in emplacements %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}{{ " (magasin)" if e == magasin and magasin else "" }}</option>{% endfor %}</select></label>
    <label>Pièces<br><input name="quantite" id="tr-q" type="number" min="1" value="1" required style="width:100px" class="recherche"></label>
    <button class="gros" style="margin:0">✔ Transférer</button>
   </form>
@@ -2770,8 +2781,10 @@ PAGE_TRANSFERT = """
  <script>
  const MAGASIN = {{ magasin|tojson }};
  function choisir(ref, q) {
-   document.getElementById('tr-ref').value = ref; if (q) document.getElementById('tr-q').value = q;
-   infoTransfert(); window.scrollTo({top: 0, behavior: 'smooth'});
+   document.getElementById('tr-ref').value = ref;
+   if (MAGASIN && sens() !== 'vers') appliquerSens('vers'); else infoTransfert();
+   if (q) document.getElementById('tr-q').value = q;
+   window.scrollTo({top: 0, behavior: 'smooth'});
  }
  async function infoTransfert() {
    const ref = document.getElementById('tr-ref').value.trim(), info = document.getElementById('tr-info');
@@ -2783,13 +2796,34 @@ PAGE_TRANSFERT = """
      const ici = (d.stocks.find(s => s.emplacement === MAGASIN) || {stock: 0}).stock;
      const dispo = d.stocks.filter(s => s.emplacement !== MAGASIN && s.stock > 0).sort((a, b) => b.stock - a.stock);
      info.innerHTML = '<b>' + d.reference + '</b> ' + (d.nom || '') + ' — au magasin : <b>' + ici + '</b> · ' +
-       (dispo.length ? 'disponible : ' + dispo.map(s => '📍 ' + (s.emplacement || '—') + ' <b>' + s.stock + '</b>').join(' · ')
-                     : 'pas de stock ailleurs qu’au magasin');
-     if (dispo.length) document.getElementById('tr-source').value = dispo[0].emplacement;
+       (dispo.length ? 'en réserve : ' + dispo.map(s => '📍 ' + (s.emplacement || '—') + ' <b>' + s.stock + '</b>').join(' · ')
+                     : 'rien en réserve');
+     if (sens() === 'vers' && dispo.length) document.getElementById('tr-source').value = dispo[0].emplacement;
+     if (sens() === 'depuis') {                // retour en réserve : proposer l'emplacement habituel / déjà utilisé
+       const cible = d.emplacement_habituel && d.emplacement_habituel !== MAGASIN ? d.emplacement_habituel
+                   : (dispo[0] || {}).emplacement;
+       if (cible !== undefined) document.getElementById('tr-dest').value = cible;
+       if (ici > 0) document.getElementById('tr-q').max = ici;
+     }
    } catch (e) {}
  }
+ const sens = () => document.getElementById('tr-sens').value === 'depuis' ? 'depuis' : 'vers';
+ function appliquerSens(s) {
+   document.getElementById('tr-sens').value = s;
+   document.querySelectorAll('.sens button').forEach(b => b.classList.toggle('actif', b.dataset.sens === s));
+   const src = document.getElementById('tr-source'), dst = document.getElementById('tr-dest');
+   // le magasin est d'un côté, les emplacements de réserve de l'autre
+   [...src.options].forEach(o => o.hidden = s === 'vers' ? o.value === MAGASIN : o.value !== MAGASIN);
+   [...dst.options].forEach(o => o.hidden = s === 'vers' ? o.value !== MAGASIN : o.value === MAGASIN);
+   const premier = sel => [...sel.options].find(o => !o.hidden);
+   if (s === 'vers') { dst.value = MAGASIN; if (src.value === MAGASIN || src.selectedOptions[0]?.hidden) src.value = premier(src)?.value ?? ''; }
+   else { src.value = MAGASIN; if (dst.value === MAGASIN || dst.selectedOptions[0]?.hidden) dst.value = premier(dst)?.value ?? ''; }
+   document.getElementById('tr-q').removeAttribute('max');
+   infoTransfert();
+ }
+ document.querySelectorAll('.sens button').forEach(b => b.addEventListener('click', () => appliquerSens(b.dataset.sens)));
  document.getElementById('tr-ref').addEventListener('change', infoTransfert);
- if (document.getElementById('tr-ref').value) infoTransfert();
+ if (MAGASIN) appliquerSens(sens()); else if (document.getElementById('tr-ref').value) infoTransfert();
  </script>
 </main></body></html>"""
 
@@ -2804,9 +2838,10 @@ def page_transfert():
     transferts = db().execute("SELECT * FROM mouvements WHERE inventaire = ? AND type = 'transfert' AND quantite < 0 "
                               "ORDER BY id DESC LIMIT 50", (inv["id"],)).fetchall()
     return render_template_string(
-        entete("Transfert vers le magasin", "transfert") + PAGE_TRANSFERT, magasin=magasin, emplacements=emplacements,
+        entete("Transferts magasin ⇄ réserve", "transfert") + PAGE_TRANSFERT, magasin=magasin, emplacements=emplacements,
         refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
         bas=articles_stock_bas(stocks, magasin, fiches), transferts=transferts, ref=request.args.get("ref", ""),
+        sens="depuis" if request.args.get("sens") == "depuis" else "vers",
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 

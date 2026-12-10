@@ -11,6 +11,8 @@ Serveur d'inventaire pour Raspberry Pi (réseau local).
   sur la page « Articles » ; les téléphones les récupèrent automatiquement (GET /api/articles)
 - Bouton « Mettre à jour » : git pull du dépôt puis redémarrage automatique du serveur
 - Page « Maintenance » : logo affiché en haut à droite (dossier donnees/, hors git)
+- Accueil : choix entre le point de vente (caisse) et l'inventaire
+- Caisse (ébauche) : articles en tuiles, scan, ticket, encaissement, ticket imprimable, journal des ventes
 
 Base de données : inventaire.db (SQLite) à côté de ce script.
 """
@@ -237,7 +239,33 @@ def initialiser():
         c.execute("ALTER TABLE articles ADD COLUMN code_barre TEXT NOT NULL DEFAULT ''")
     if "photo" not in colonnes_art:
         c.execute("ALTER TABLE articles ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+    if "prix_vente" not in colonnes_art:
+        c.execute("ALTER TABLE articles ADD COLUMN prix_vente REAL NOT NULL DEFAULT 0")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_code_barre ON articles(code_barre) WHERE code_barre != ''")
+    # Point de vente : ventes et lignes de ticket
+    c.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS ventes (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            date         TEXT NOT NULL,
+            total        REAL NOT NULL,
+            paiement     TEXT NOT NULL,             -- especes, carte, virement
+            recu         REAL,                      -- espèces reçues
+            rendu        REAL,
+            statut       TEXT NOT NULL DEFAULT 'ok' -- ok ou annulee
+        );
+        CREATE TABLE IF NOT EXISTS ventes_lignes (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            vente         INTEGER NOT NULL REFERENCES ventes(id),
+            reference     TEXT NOT NULL,
+            nom           TEXT NOT NULL DEFAULT '',
+            quantite      INTEGER NOT NULL,
+            prix_unitaire REAL NOT NULL,
+            total         REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ventes_date ON ventes(date);
+        """
+    )
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -275,7 +303,8 @@ def liste_categories():
 
 def menu(actif):
     """Barre de boutons commune à toutes les pages."""
-    entrees = [("accueil", "/", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
+    entrees = [("demarrage", "/", "🏠", "Accueil"), ("caisse", "/caisse", "🛒", "Caisse"),
+               ("accueil", "/inventaire", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
                ("categories", "/categories", "🗂️", "Catégories"),
                ("emplacements", "/emplacements", "📍", "Emplacements"), ("maj", "/maj", "🔄", "Mise à jour"),
                ("maintenance", "/maintenance", "🛠️", "Maintenance")]
@@ -575,6 +604,19 @@ PAGE = """<!doctype html>
  form.fiche input,form.fiche select{font-size:16px;padding:9px 11px;width:100%;max-width:440px;border:1px solid #c9d3df;border-radius:9px}
  form.fiche input:focus,form.fiche select:focus,.ligne-cat input:focus{outline:2px solid #1f5fad55;border-color:var(--bleu)}
  form.fiche > button{display:block}
+ .tuiles-accueil{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:22px;margin:16px 0 26px}
+ .tuile-accueil{display:flex;flex-direction:column;gap:6px;padding:34px 30px;border-radius:20px;color:#fff;text-decoration:none;
+   box-shadow:0 8px 26px #0f172a2e;transition:transform .15s,box-shadow .15s;min-height:240px}
+ .tuile-accueil:hover{transform:translateY(-3px);box-shadow:0 14px 34px #0f172a3d}
+ .tuile-accueil.caisse{background:linear-gradient(135deg,#2E7D32,#1b5e20)}
+ .tuile-accueil.inventaire{background:linear-gradient(135deg,#2468bd,#163f78)}
+ .tuile-accueil .grande-ic{font-size:60px;line-height:1}
+ .tuile-accueil b{font-size:30px;margin-top:8px} .tuile-accueil span{font-size:16px;opacity:.9}
+ .tuile-accueil em{margin-top:auto;font-style:normal;background:rgba(255,255,255,.18);border-radius:999px;padding:6px 14px;
+   align-self:flex-start;font-size:14px;font-weight:600}
+ .raccourcis{display:flex;flex-wrap:wrap;gap:10px}
+ .raccourcis a{background:#fff;border-radius:12px;padding:12px 16px;box-shadow:var(--ombre);text-decoration:none;font-weight:600;color:var(--texte)}
+ .raccourcis a:hover{color:var(--bleu)}
  .fiche-grille{display:grid;grid-template-columns:minmax(0,640px) minmax(0,440px);gap:22px;align-items:start;margin-bottom:22px}
  @media(max-width:1150px){.fiche-grille{grid-template-columns:1fr}}
  .code-svg{background:#fff;border:1px solid var(--bord);border-radius:10px;padding:10px;text-align:center;overflow:auto}
@@ -687,7 +729,7 @@ def condition(inv_id, cat):
     return "inventaire = ? AND categorie = ?", (inv_id, cat)
 
 
-@app.get("/")
+@app.get("/inventaire")
 def accueil():
     inv = inventaire_actif()
     cat = filtre_categorie()
@@ -871,7 +913,7 @@ PAGE_ARTICLES = """
  </div>
  <table><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
-  <th>Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
+  <th>Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
  {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
   <td>{% if photos.get(a.reference) %}<img class="mini" src="{{ photos[a.reference] }}" loading="lazy">{% endif %}</td>
@@ -879,9 +921,10 @@ PAGE_ARTICLES = """
    {% if a.code_barre %}<div class="nom" style="font-family:monospace">▮▯▮ {{ a.code_barre }}</div>{% endif %}</td>
   <td>{{ a.nom }}</td><td>{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</td>
   <td class="n">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</td>
+  <td class="n">{% if a.prix_vente %}<b>{{ euros(a.prix_vente) }}</b>{% else %}<span class="vide">—</span>{% endif %}</td>
   <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
   <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
- {% else %}<tr><td colspan="9">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+ {% else %}<tr><td colspan="10">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
  <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.</p>
 </main></body></html>"""
@@ -904,7 +947,8 @@ PAGE_ARTICLE = """
    </select>
    <a class="lien" href="/categories">Gérer les catégories</a>
   </div>
-  <label>Prix par pièce (€)</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
+  <label>Prix d'achat par pièce (€) — valorisation du stock</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
+  <label>Prix de vente (€) — caisse</label><input name="prix_vente" value="{{ prix_vente_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
   <label>Emplacement habituel</label>
@@ -1033,9 +1077,10 @@ def article(ref):
         reference = (f.get("reference") or "").strip()[:60]
         try:
             prix = float((f.get("prix") or "0").replace(",", ".").replace(" ", "") or 0)
+            prix_vente = float((f.get("prix_vente") or "0").replace(",", ".").replace(" ", "") or 0)
             par_carton = int(f.get("par_carton") or 0)
             par_gros = int(f.get("cartons_par_gros") or 0)
-            if prix < 0 or par_carton < 0 or par_gros < 0:
+            if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0:
                 raise ValueError
         except ValueError:
             erreur = "Prix ou conditionnement invalide (exemple de prix : 2,50)."
@@ -1059,16 +1104,17 @@ def article(ref):
             categorie = (f.get("categorie") or "").strip()[:60]
             if categorie:
                 db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
-            valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), par_carton, par_gros,
-                       (f.get("emplacement") or "").strip()[:60], code, int(time.time() * 1000))
+            valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), round(prix_vente, 2), par_carton,
+                       par_gros, (f.get("emplacement") or "").strip()[:60], code, int(time.time() * 1000))
             if ref:
                 db().execute(
-                    "UPDATE articles SET nom = ?, categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, "
-                    "emplacement = ?, code_barre = ?, modifie = ? WHERE reference = ?", valeurs + (reference,))
+                    "UPDATE articles SET nom = ?, categorie = ?, prix = ?, prix_vente = ?, par_carton = ?, "
+                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, modifie = ? WHERE reference = ?",
+                    valeurs + (reference,))
             else:
                 db().execute(
-                    "INSERT INTO articles (nom, categorie, prix, par_carton, cartons_par_gros, emplacement, code_barre, "
-                    "modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
+                    "INSERT INTO articles (nom, categorie, prix, prix_vente, par_carton, cartons_par_gros, emplacement, "
+                    "code_barre, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
             # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
             db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
                          (categorie, round(prix, 4), reference, inv["id"]))
@@ -1077,19 +1123,20 @@ def article(ref):
                 return redirect(url_for("article", ref=reference, ok=f"Article {reference} créé ✓"))
             return redirect(url_for("articles", ok=f"Fiche {reference} enregistrée ✓"))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
-                  "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": ""}
+                  "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0}
     if erreur:  # on réaffiche ce qui a été tapé
         fiche = dict(fiche)
         fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros",
                                                 "code_barre")})
     prix_txt = f.get("prix") if erreur else (nombre_csv(fiche["prix"]) if fiche["prix"] else "")
+    prix_vente_txt = f.get("prix_vente") if erreur else (nombre_csv(fiche["prix_vente"]) if fiche["prix_vente"] else "")
     saisies = db().execute(
         f"SELECT *, {PIECES_LIGNE} pieces, ({PIECES_LIGNE}) * prix valeur FROM saisies "
         "WHERE reference = ? AND inventaire = ? ORDER BY date", (ref, inv["id"])
     ).fetchall() if ref else []
     titre = f"Article {ref}" if ref else "Nouvel article"
     return render_template_string(
-        entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
+        entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt, prix_vente_txt=prix_vente_txt,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
         svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
         message=request.args.get("ok"),
@@ -1404,6 +1451,441 @@ def categorie_supprimer():
     return redirect(url_for("categories", ok=f"Catégorie « {nom} » supprimée ✓"))
 
 
+# ---------------------------------------------------------------- accueil : caisse ou inventaire
+
+PAGE_DEMARRAGE = """
+ <div class="tuiles-accueil">
+  <a class="tuile-accueil caisse" href="/caisse">
+   <span class="grande-ic">🛒</span><b>Point de vente</b>
+   <span>Encaisser une vente, imprimer le ticket</span>
+   <em>{{ jour.nb }} vente(s) aujourd'hui · {{ euros(jour.total) }}</em></a>
+  <a class="tuile-accueil inventaire" href="/inventaire">
+   <span class="grande-ic">📦</span><b>Inventaire</b>
+   <span>Suivre le comptage des téléphones, exports</span>
+   <em>{{ inv.nom }} · {{ nb_saisies }} saisie(s)</em></a>
+ </div>
+ <div class="raccourcis">
+  <a href="/caisse/ventes">🧾 Ventes du jour</a><a href="/articles">🏷️ Articles ({{ nb_articles }})</a>
+  <a href="/categories">🗂️ Catégories</a><a href="/emplacements">📍 Emplacements</a>
+  <a href="/maintenance">🛠️ Maintenance</a>
+ </div>
+</main></body></html>"""
+
+
+@app.get("/")
+def demarrage():
+    inv = inventaire_actif()
+    jour = db().execute(
+        "SELECT COUNT(*) nb, COALESCE(SUM(total), 0) total FROM ventes WHERE statut = 'ok' AND date LIKE ?",
+        (datetime.now().strftime("%Y-%m-%d") + "%",)).fetchone()
+    return render_template_string(
+        entete("Bienvenue", "demarrage") + PAGE_DEMARRAGE, inv=inv, jour=jour, euros=euros,
+        nb_saisies=db().execute("SELECT COUNT(*) FROM saisies WHERE inventaire = ?", (inv["id"],)).fetchone()[0],
+        nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
+    )
+
+
+# ---------------------------------------------------------------- point de vente (ébauche)
+
+PAGE_CAISSE = """
+<div class="pos">
+ <section class="pos-articles">
+  <div class="pos-haut">
+   <input id="scan" class="recherche" placeholder="🔍 Scanner un code-barres ou chercher un article (référence, nom)…" autocomplete="off" autofocus>
+  </div>
+  <div class="pos-cats" id="cats"></div>
+  <div class="pos-grille" id="grille"></div>
+ </section>
+ <aside class="pos-ticket">
+  <div class="pos-ticket-titre"><h3>🧾 Ticket en cours</h3><a class="lien" href="/caisse/ventes">Ventes du jour</a></div>
+  <div id="lignes" class="pos-lignes"></div>
+  <div class="pos-total"><span>Total</span><b id="total">0,00 €</b></div>
+  <div class="pos-actions">
+   <button class="petit rouge" id="vider">✕ Annuler le ticket</button>
+   <button class="gros" id="encaisser">💶 Encaisser</button>
+  </div>
+ </aside>
+</div>
+<div class="voile" id="voile">
+ <div class="fenetre">
+  <div id="etape-paiement">
+   <h3>Encaisser <span id="a-payer"></span></h3>
+   <div class="modes">
+    <button data-mode="especes" class="mode actif">💶 Espèces</button>
+    <button data-mode="carte" class="mode">💳 Carte</button>
+    <button data-mode="virement" class="mode">🏦 Virement</button>
+   </div>
+   <div id="zone-especes">
+    <label class="lib-champ">Montant reçu</label>
+    <input id="recu" inputmode="decimal" class="recherche" style="font-size:24px;width:100%">
+    <div class="billets" id="billets"></div>
+    <div class="rendu">À rendre : <b id="rendu">—</b></div>
+   </div>
+   <div class="pos-actions"><button class="petit" id="retour">‹ Retour</button><button class="gros" id="valider">✔ Valider la vente</button></div>
+  </div>
+  <div id="etape-fin" style="display:none;text-align:center">
+   <div style="font-size:52px">✅</div><h3 id="fin-titre"></h3><p id="fin-rendu" style="font-size:20px"></p>
+   <div class="pos-actions" style="justify-content:center">
+    <a class="petit" id="imprimer" target="_blank" style="text-decoration:none">🖨 Imprimer le ticket</a>
+    <button class="gros" id="nouvelle">＋ Nouvelle vente</button></div>
+  </div>
+ </div>
+</div>
+<script>
+const ARTICLES = {{ articles|tojson }};
+const euro = new Intl.NumberFormat('fr-BE', {style: 'currency', currency: 'EUR'});
+const norm = s => (s || '').toString().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+let panier = [], categorie = null, mode = 'especes';
+const $ = id => document.getElementById(id);
+
+function icone(a) {
+  const c = norm(a.categorie + ' ' + a.nom);
+  if (/bougie|neuvaine|veilleuse|stundenbrenner/.test(c)) return '🕯️';
+  if (/statue|vierge|ange|buste/.test(c)) return '⛪';
+  if (/croix|cadre|calice|boule|objet/.test(c)) return '✝️';
+  return '📦';
+}
+
+function lirePrix(t) { const v = parseFloat((t || '').replace(',', '.').replace(/[^0-9.]/g, '')); return isNaN(v) || v < 0 ? null : v; }
+
+function ajouter(a) {
+  let prix = a.prix_vente;
+  if (!prix) {
+    const t = prompt('Prix de vente de ' + a.reference + ' (' + a.nom + ') ?', '');
+    prix = lirePrix(t); if (prix === null) return;
+  }
+  const l = panier.find(x => x.reference === a.reference && x.prix === prix);
+  if (l) l.quantite++; else panier.push({reference: a.reference, nom: a.nom, prix: prix, quantite: 1});
+  dessinerTicket();
+}
+
+function dessinerGrille() {
+  const q = norm($('scan').value);
+  const liste = ARTICLES.filter(a => (categorie === null || a.categorie === categorie) &&
+     (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
+  $('grille').innerHTML = liste.slice(0, 240).map((a, i) =>
+    `<button class="tuile" data-ref="${encodeURIComponent(a.reference)}">
+       ${a.photo ? `<img src="${a.photo}" loading="lazy">` : `<span class="sans-photo">${icone(a)}</span>`}
+       <b>${a.reference}</b><span class="t-nom">${a.nom || ''}</span>
+       <span class="t-prix ${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</span>
+     </button>`).join('') || '<p class="rien">Aucun article</p>';
+}
+
+function dessinerCats() {
+  const cats = [...new Set(ARTICLES.map(a => a.categorie).filter(Boolean))].sort();
+  $('cats').innerHTML = [null, ...cats].map(c =>
+    `<button class="${c === categorie ? 'actif' : ''}" data-cat="${c === null ? '' : encodeURIComponent(c)}">${c === null ? 'Tous' : c}</button>`).join('');
+}
+
+function total() { return panier.reduce((s, l) => s + l.prix * l.quantite, 0); }
+
+function dessinerTicket() {
+  $('lignes').innerHTML = panier.length ? panier.map((l, i) =>
+    `<div class="ligne-ticket">
+       <div class="lt-nom"><b>${l.reference}</b><span>${l.nom || ''}</span>
+         <a href="#" data-prix="${i}" class="lt-pu">${euro.format(l.prix)} / pc ✎</a></div>
+       <div class="lt-qte"><button data-moins="${i}">−</button><span>${l.quantite}</span><button data-plus="${i}">+</button></div>
+       <div class="lt-total">${euro.format(l.prix * l.quantite)}</div>
+     </div>`).join('') : '<p class="rien">Touchez un article ou scannez un code-barres</p>';
+  $('total').textContent = euro.format(total());
+  $('encaisser').disabled = !panier.length;
+}
+
+$('grille').addEventListener('click', e => {
+  const t = e.target.closest('.tuile'); if (!t) return;
+  ajouter(ARTICLES.find(a => a.reference === decodeURIComponent(t.dataset.ref)));
+  $('scan').focus();
+});
+$('cats').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  categorie = b.dataset.cat ? decodeURIComponent(b.dataset.cat) : null;
+  dessinerCats(); dessinerGrille();
+});
+$('lignes').addEventListener('click', e => {
+  const d = e.target.dataset;
+  if (d.plus !== undefined) panier[d.plus].quantite++;
+  else if (d.moins !== undefined) { if (--panier[d.moins].quantite <= 0) panier.splice(d.moins, 1); }
+  else if (d.prix !== undefined) {
+    e.preventDefault();
+    const v = lirePrix(prompt('Nouveau prix unitaire pour ' + panier[d.prix].reference, panier[d.prix].prix.toFixed(2).replace('.', ',')));
+    if (v !== null) panier[d.prix].prix = v;
+  } else return;
+  dessinerTicket();
+});
+$('scan').addEventListener('input', dessinerGrille);
+$('scan').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const v = $('scan').value.trim(); if (!v) return;
+  // Lecteur de codes-barres : code exact ou référence exacte -> ajout direct
+  const a = ARTICLES.find(x => x.code_barre && x.code_barre === v) || ARTICLES.find(x => norm(x.reference) === norm(v));
+  if (a) { ajouter(a); $('scan').value = ''; dessinerGrille(); }
+  else { const l = ARTICLES.filter(x => norm(x.reference).includes(norm(v)) || norm(x.nom).includes(norm(v)));
+         if (l.length === 1) { ajouter(l[0]); $('scan').value = ''; dessinerGrille(); } }
+});
+$('vider').addEventListener('click', () => { if (panier.length && confirm('Annuler le ticket en cours ?')) { panier = []; dessinerTicket(); } });
+
+function majRendu() {
+  const r = lirePrix($('recu').value);
+  $('rendu').textContent = r === null ? '—' : (r < total() - 0.001 ? 'montant insuffisant' : euro.format(r - total()));
+}
+$('encaisser').addEventListener('click', () => {
+  $('a-payer').textContent = euro.format(total());
+  $('recu').value = '';
+  const t = total();
+  const billets = [t, Math.ceil(t / 5) * 5, Math.ceil(t / 10) * 10, Math.ceil(t / 20) * 20, Math.ceil(t / 50) * 50, 100]
+    .filter((v, i, a) => v >= t && a.indexOf(v) === i).slice(0, 5);
+  $('billets').innerHTML = billets.map((v, i) => `<button data-v="${v}">${i === 0 ? 'Compte juste' : euro.format(v)}</button>`).join('');
+  majRendu();
+  $('etape-paiement').style.display = ''; $('etape-fin').style.display = 'none';
+  $('voile').classList.add('ouvert');
+});
+$('billets').addEventListener('click', e => { const v = e.target.dataset.v; if (v) { $('recu').value = (+v).toFixed(2).replace('.', ','); majRendu(); } });
+$('recu').addEventListener('input', majRendu);
+document.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => {
+  mode = b.dataset.mode;
+  document.querySelectorAll('.mode').forEach(x => x.classList.toggle('actif', x === b));
+  $('zone-especes').style.display = mode === 'especes' ? '' : 'none';
+}));
+$('retour').addEventListener('click', () => $('voile').classList.remove('ouvert'));
+$('valider').addEventListener('click', async () => {
+  const recu = mode === 'especes' ? lirePrix($('recu').value) : null;
+  if (mode === 'especes' && recu !== null && recu < total() - 0.001) { alert('Montant reçu insuffisant'); return; }
+  $('valider').disabled = true;
+  try {
+    const r = await fetch('/caisse/vente', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({lignes: panier, paiement: mode, recu: recu})});
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.erreur || 'erreur');
+    $('fin-titre').textContent = 'Vente n° ' + d.id + ' enregistrée — ' + euro.format(d.total);
+    $('fin-rendu').textContent = d.rendu ? 'À rendre : ' + euro.format(d.rendu) : '';
+    $('imprimer').href = '/caisse/ticket/' + d.id + '?imprimer=1';
+    $('etape-paiement').style.display = 'none'; $('etape-fin').style.display = '';
+    panier = []; dessinerTicket();
+  } catch (err) { alert('Vente non enregistrée : ' + err.message); }
+  $('valider').disabled = false;
+});
+$('nouvelle').addEventListener('click', () => { $('voile').classList.remove('ouvert'); $('scan').focus(); });
+dessinerCats(); dessinerGrille(); dessinerTicket();
+</script>
+</main></body></html>"""
+
+STYLE_CAISSE = """<style>
+ main{max-width:none;padding:14px 18px}
+ .pos{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;align-items:start}
+ @media(max-width:900px){.pos{grid-template-columns:1fr}}
+ .pos-articles{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px}
+ .pos-haut input{width:100%;font-size:18px;padding:12px 14px}
+ .pos-cats{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+ .pos-cats button{padding:9px 16px;border-radius:999px;border:1px solid #c9d6e8;background:#fff;color:var(--bleu);
+   font-weight:600;font-size:15px;cursor:pointer;font-family:inherit}
+ .pos-cats button.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
+ .pos-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:calc(100vh - 300px);
+   overflow:auto;padding:2px}
+ .tuile{display:flex;flex-direction:column;align-items:center;gap:3px;background:#f8fafc;border:1px solid var(--bord);
+   border-radius:12px;padding:10px 8px;cursor:pointer;font-family:inherit;text-align:center;min-height:170px;
+   transition:transform .08s,box-shadow .15s}
+ .tuile:hover{box-shadow:0 3px 10px #0f172a1f;background:#fff}
+ .tuile:active{transform:scale(.97)}
+ .tuile img,.sans-photo{width:76px;height:76px;object-fit:cover;border-radius:10px}
+ .sans-photo{display:flex;align-items:center;justify-content:center;background:var(--bleu-c);font-size:38px}
+ .tuile b{font-size:14px} .t-nom{font-size:12.5px;color:var(--gris);line-height:1.25;max-height:2.5em;overflow:hidden}
+ .t-prix{margin-top:auto;font-weight:700;color:var(--vert);font-size:15px} .t-prix.inconnu{color:var(--orange)}
+ .pos-ticket{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px;position:sticky;top:14px;
+   display:flex;flex-direction:column;max-height:calc(100vh - 170px)}
+ .pos-ticket-titre{display:flex;justify-content:space-between;align-items:center}
+ .pos-ticket-titre h3{margin:4px 0 8px}
+ .pos-lignes{flex:1;overflow:auto;min-height:180px;border-top:1px solid var(--bord);border-bottom:1px solid var(--bord)}
+ .ligne-ticket{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:10px 2px;border-bottom:1px solid #f0f3f7}
+ .lt-nom span{display:block;font-size:12.5px;color:var(--gris)} .lt-pu{font-size:12.5px;text-decoration:none}
+ .lt-qte{display:flex;align-items:center;gap:6px} .lt-qte span{min-width:24px;text-align:center;font-weight:700;font-size:16px}
+ .lt-qte button{width:36px;height:36px;border-radius:9px;border:1px solid #c9d6e8;background:#fff;font-size:20px;cursor:pointer;color:var(--bleu)}
+ .lt-total{font-weight:700;min-width:80px;text-align:right}
+ .pos-total{display:flex;justify-content:space-between;align-items:baseline;padding:14px 2px;font-size:20px}
+ .pos-total b{font-size:32px;color:var(--bleu)}
+ .pos-actions{display:flex;gap:10px;justify-content:space-between;align-items:center;margin-top:6px}
+ .pos-actions .gros{margin:0;padding:15px 26px;font-size:20px}
+ .pos-actions .gros:disabled{opacity:.45;cursor:default}
+ .voile{display:none;position:fixed;inset:0;background:#0f172a8c;z-index:10;align-items:center;justify-content:center;padding:16px}
+ .voile.ouvert{display:flex}
+ .fenetre{background:#fff;border-radius:16px;padding:22px;width:min(520px,100%);box-shadow:0 10px 40px #0005}
+ .fenetre h3{margin-top:0;font-size:22px}
+ .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+ .mode,.billets button{padding:14px 8px;border-radius:10px;border:1px solid #c9d6e8;background:#fff;font-size:16px;font-weight:600;
+   cursor:pointer;font-family:inherit;color:var(--texte)}
+ .mode.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
+ .billets{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+ .billets button{padding:10px 14px}
+ .rendu{font-size:20px;margin:8px 0 14px} .rendu b{color:var(--vert);font-size:26px}
+ .lib-champ{font-weight:700;font-size:13px;color:var(--gris);text-transform:uppercase}
+</style>"""
+
+
+@app.get("/caisse")
+def caisse():
+    articles = []
+    for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
+        articles.append({"reference": a["reference"], "nom": a["nom"], "categorie": a["categorie"],
+                         "prix_vente": a["prix_vente"] or 0, "code_barre": a["code_barre"],
+                         "photo": url_photo_article(a["photo"]) if a["photo"] else None})
+    html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
+    return render_template_string(html, articles=articles)
+
+
+@app.post("/caisse/vente")
+def caisse_vente():
+    d = request.get_json(force=True, silent=True) or {}
+    lignes = []
+    try:
+        for l in d.get("lignes", []):
+            q, pu = int(l["quantite"]), round(float(l["prix"]), 2)
+            ref = str(l["reference"]).strip()[:60]
+            if q <= 0 or pu < 0 or not ref:
+                raise ValueError
+            lignes.append((ref, str(l.get("nom") or "")[:120], q, pu, round(q * pu, 2)))
+    except (KeyError, ValueError, TypeError):
+        return jsonify(ok=False, erreur="ligne de ticket invalide"), 400
+    if not lignes:
+        return jsonify(ok=False, erreur="ticket vide"), 400
+    paiement = d.get("paiement") if d.get("paiement") in ("especes", "carte", "virement") else "especes"
+    total = round(sum(l[4] for l in lignes), 2)
+    recu = d.get("recu")
+    recu = round(float(recu), 2) if paiement == "especes" and recu not in (None, "") else None
+    if recu is not None and recu < total:
+        return jsonify(ok=False, erreur="montant reçu insuffisant"), 400
+    rendu = round(recu - total, 2) if recu is not None else None
+    cur = db().execute("INSERT INTO ventes (date, total, paiement, recu, rendu) VALUES (?, ?, ?, ?, ?)",
+                       (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), total, paiement, recu, rendu))
+    vid = cur.lastrowid
+    db().executemany("INSERT INTO ventes_lignes (vente, reference, nom, quantite, prix_unitaire, total) "
+                     "VALUES (?, ?, ?, ?, ?, ?)", [(vid,) + l for l in lignes])
+    db().commit()
+    return jsonify(ok=True, id=vid, total=total, rendu=rendu)
+
+
+MODES = {"especes": "Espèces", "carte": "Carte", "virement": "Virement"}
+
+PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Ticket {{ v.id }}</title>
+<style>
+ body{font-family:"Segoe UI",Roboto,system-ui,sans-serif;margin:0;background:#eee}
+ .ticket{width:76mm;margin:14px auto;background:#fff;padding:5mm 4mm;font-size:10.5pt;color:#000}
+ .centre{text-align:center} img{max-width:46mm;max-height:22mm}
+ table{width:100%;border-collapse:collapse;margin:3mm 0} td{padding:1mm 0;vertical-align:top}
+ td.n{text-align:right;white-space:nowrap} .sep{border-top:1px dashed #000;margin:2mm 0}
+ .total{font-size:14pt;font-weight:700} .petit{font-size:8.5pt;color:#333}
+ .annule{color:#c00;font-weight:700;font-size:13pt;border:2px solid #c00;padding:2mm;margin:2mm 0}
+ .outils{text-align:center;margin:10px} .outils button{padding:9px 16px;font-size:15px;border-radius:8px;border:0;background:#1F5FAD;color:#fff;cursor:pointer}
+ @media print{body{background:#fff} .ticket{margin:0;width:auto} .outils{display:none}}
+</style></head><body>
+<div class="outils"><button onclick="window.print()">🖨 Imprimer</button></div>
+<div class="ticket">
+ <div class="centre">{% if logo %}<img src="{{ logo }}"><br>{% endif %}<b>Ticket n° {{ v.id }}</b><br>
+  <span class="petit">{{ v.date[8:10] }}/{{ v.date[5:7] }}/{{ v.date[:4] }} {{ v.date[11:16] }}</span></div>
+ {% if v.statut == 'annulee' %}<div class="annule centre">VENTE ANNULÉE</div>{% endif %}
+ <div class="sep"></div>
+ <table>{% for l in lignes %}<tr><td colspan="2"><b>{{ l.nom or l.reference }}</b><br><span class="petit">{{ l.reference }}</span></td></tr>
+  <tr><td class="petit">{{ l.quantite }} × {{ euros(l.prix_unitaire) }}</td><td class="n">{{ euros(l.total) }}</td></tr>{% endfor %}</table>
+ <div class="sep"></div>
+ <table><tr class="total"><td>TOTAL</td><td class="n">{{ euros(v.total) }}</td></tr>
+  <tr><td>{{ modes[v.paiement] }}</td><td class="n">{{ euros(v.recu if v.recu is not none else v.total) }}</td></tr>
+  {% if v.rendu %}<tr><td>Rendu</td><td class="n">{{ euros(v.rendu) }}</td></tr>{% endif %}</table>
+ <div class="sep"></div>
+ <p class="centre">Merci de votre visite !</p>
+ <p class="centre petit">Ce ticket n'est pas une facture.</p>
+</div>
+{% if imprimer %}<script>window.onload = function () { window.print(); };</script>{% endif %}
+</body></html>"""
+
+
+@app.get("/caisse/ticket/<int:vid>")
+def caisse_ticket(vid):
+    v = db().execute("SELECT * FROM ventes WHERE id = ?", (vid,)).fetchone()
+    if v is None:
+        return "Ticket introuvable", 404
+    lignes = db().execute("SELECT * FROM ventes_lignes WHERE vente = ? ORDER BY id", (vid,)).fetchall()
+    f = chemin_logo()
+    return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES,
+                                  logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
+                                  imprimer=request.args.get("imprimer"))
+
+
+PAGE_VENTES = """
+ {% if message %}<div class="ok">{{ message }}</div>{% endif %}
+ <div class="outils">
+  <form class="filtre" method="get">Journée <input type="date" name="jour" value="{{ jour }}" class="recherche" style="min-width:0"
+    onchange="this.form.submit()"></form>
+  <span class="espace"></span>
+  <div class="boutons"><a href="/caisse">🛒 Retour à la caisse</a>
+   <a class="secondaire" href="/caisse/ventes.csv?jour={{ jour }}">⬇ Export CSV</a></div>
+ </div>
+ <div class="chiffres">
+  <div class="carte valeur"><span class="ic">💶</span><b>{{ euros(t.total) }}</b><span class="lib">total encaissé</span></div>
+  <div class="carte"><span class="ic">🧾</span><b>{{ t.nb }}</b><span class="lib">vente(s)</span></div>
+  {% for m, lib in modes.items() %}<div class="carte {{ 'pieces' if m == 'especes' else 'app' if m == 'carte' else '' }}">
+   <b>{{ euros(par_mode.get(m, 0)) }}</b><span class="lib">{{ lib }}</span></div>{% endfor %}
+ </div>
+ <section class="bloc"><div class="bloc-titre"><h3>Ventes</h3><span class="compte">{{ ventes|length }}</span></div>
+  <div class="defile"><table>
+  <tr><th>N°</th><th>Heure</th><th>Articles</th><th class="n">Total</th><th>Paiement</th><th>Statut</th><th></th></tr>
+  {% for v in ventes %}<tr>
+   <td><b>{{ v.id }}</b></td><td class="nom">{{ v.date[11:16] }}</td><td class="nom">{{ v.detail }}</td>
+   <td class="n"><b>{{ euros(v.total) }}</b></td><td><span class="puce">{{ modes[v.paiement] }}</span></td>
+   <td>{% if v.statut == 'annulee' %}<span class="puce" style="color:var(--rouge)">annulée</span>{% else %}<span class="puce" style="color:var(--vert)">ok</span>{% endif %}</td>
+   <td style="white-space:nowrap"><a class="petit" style="text-decoration:none" target="_blank" href="/caisse/ticket/{{ v.id }}">🧾 Ticket</a>
+    {% if v.statut != 'annulee' %}<form method="post" action="/caisse/vente/{{ v.id }}/annuler" style="display:inline"
+      onsubmit="return confirm('Annuler la vente n° {{ v.id }} ?');"><button class="petit rouge">Annuler</button></form>{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="7" class="rien">Aucune vente ce jour-là</td></tr>{% endfor %}
+  </table></div></section>
+ <p class="nom">Ébauche de caisse : pas de TVA détaillée ni de lien avec le stock pour l'instant.</p>
+</main></body></html>"""
+
+
+def jour_demande():
+    j = request.args.get("jour") or datetime.now().strftime("%Y-%m-%d")
+    return j if re.fullmatch(r"\d{4}-\d{2}-\d{2}", j) else datetime.now().strftime("%Y-%m-%d")
+
+
+@app.get("/caisse/ventes")
+def caisse_ventes():
+    jour = jour_demande()
+    ventes = []
+    for v in db().execute("SELECT * FROM ventes WHERE date LIKE ? ORDER BY id DESC", (jour + "%",)).fetchall():
+        lignes = db().execute("SELECT reference, quantite FROM ventes_lignes WHERE vente = ?", (v["id"],)).fetchall()
+        d = dict(v)
+        d["detail"] = ", ".join(f"{l['quantite']}× {l['reference']}" for l in lignes[:4]) + (" …" if len(lignes) > 4 else "")
+        ventes.append(d)
+    ok = [v for v in ventes if v["statut"] != "annulee"]
+    par_mode = {}
+    for v in ok:
+        par_mode[v["paiement"]] = par_mode.get(v["paiement"], 0) + v["total"]
+    return render_template_string(
+        entete("Ventes", "caisse") + PAGE_VENTES, ventes=ventes, jour=jour, euros=euros, modes=MODES,
+        t={"total": sum(v["total"] for v in ok), "nb": len(ok)}, par_mode=par_mode, message=request.args.get("ok"),
+    )
+
+
+@app.post("/caisse/vente/<int:vid>/annuler")
+def caisse_annuler(vid):
+    v = db().execute("SELECT date FROM ventes WHERE id = ?", (vid,)).fetchone()
+    db().execute("UPDATE ventes SET statut = 'annulee' WHERE id = ?", (vid,))
+    db().commit()
+    return redirect(url_for("caisse_ventes", jour=v["date"][:10] if v else None, ok=f"Vente n° {vid} annulée"))
+
+
+@app.get("/caisse/ventes.csv")
+def caisse_ventes_csv():
+    jour = jour_demande()
+    sortie = io.StringIO()
+    w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
+    w.writerow(["vente", "date", "statut", "paiement", "reference", "nom", "quantite", "prix_unitaire", "total_ligne"])
+    for r in db().execute(
+        "SELECT v.id, v.date, v.statut, v.paiement, l.reference, l.nom, l.quantite, l.prix_unitaire, l.total "
+        "FROM ventes v JOIN ventes_lignes l ON l.vente = v.id WHERE v.date LIKE ? ORDER BY v.id, l.id", (jour + "%",)
+    ):
+        w.writerow([r[0], r[1], r[2], MODES.get(r[3], r[3]), r[4], r[5], r[6], nombre_csv(r[7]), nombre_csv(r[8])])
+    return Response("﻿" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="ventes_{jour}.csv"'})
+
+
 # ---------------------------------------------------------------- maintenance
 
 PAGE_MAINTENANCE = """
@@ -1423,7 +1905,8 @@ PAGE_MAINTENANCE = """
   <div class="carte-maint">
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
-    <b>reference</b> (obligatoire), nom, categorie, prix, par_carton, cartons_par_gros, emplacement, code_barre.
+    <b>reference</b> (obligatoire), nom, categorie, prix (achat), prix_vente, par_carton, cartons_par_gros,
+    emplacement, code_barre.
     Une case vide ne modifie pas la fiche existante.</p>
    <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
@@ -1502,12 +1985,15 @@ def logo_supprimer():
     return redirect(url_for("maintenance", ok="Logo retiré ✓"))
 
 
-COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros", "emplacement", "code_barre"]
+COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",
+                     "emplacement", "code_barre"]
 SYNONYMES = {
     "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
     "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
     "categorie": "categorie", "famille": "categorie",
     "prix": "prix", "prix_unitaire": "prix", "prix_piece": "prix", "prix_par_piece": "prix",
+    "prix_achat": "prix", "pa": "prix", "pa_db": "prix",
+    "prix_vente": "prix_vente", "prix_de_vente": "prix_vente", "pv": "prix_vente", "prix_public": "prix_vente",
     "par_carton": "par_carton", "pieces_par_carton": "par_carton", "conditionnement": "par_carton",
     "cartons_par_gros": "cartons_par_gros", "cartons_par_gros_carton": "cartons_par_gros",
     "emplacement": "emplacement", "emplacement_habituel": "emplacement",
@@ -1528,7 +2014,7 @@ def exporter_articles():
     w.writerow(COLONNES_ARTICLES)
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
-                    a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"], a["code_barre"]])
+                    nombre_csv(a["prix_vente"]) if a["prix_vente"] else "", a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"], a["code_barre"]])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
 
@@ -1566,10 +2052,11 @@ def importer_articles():
         if not ref:
             continue
         try:
-            if "prix" in v:
-                v["prix"] = round(float(v["prix"].replace("€", "").replace(" ", "").replace(",", ".")), 4)
-                if v["prix"] < 0:
-                    raise ValueError
+            for cle in ("prix", "prix_vente"):
+                if cle in v:
+                    v[cle] = round(float(v[cle].replace("€", "").replace(" ", "").replace(",", ".")), 4)
+                    if v[cle] < 0:
+                        raise ValueError
             for cle in ("par_carton", "cartons_par_gros"):
                 if cle in v:
                     chiffres = re.match(r"\d+", v[cle])  # « 20Pcs » -> 20

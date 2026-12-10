@@ -31,6 +31,9 @@ import unicodedata
 import zipfile
 from datetime import datetime
 from urllib.parse import quote
+import html as html_mod
+import urllib.parse
+import urllib.request
 
 from flask import (Flask, Response, g, jsonify, redirect, render_template_string, request,
                    send_from_directory, url_for)
@@ -1386,9 +1389,15 @@ def article_photo(ref):
     fichier = request.files.get("photo")
     if fichier is None or not fichier.filename:
         return redirect(url_for("article", ref=ref))
-    donnees = fichier.read(PHOTO_ARTICLE_MAX + 1)
+    erreur = enregistrer_photo_article(ref, fichier.read(PHOTO_ARTICLE_MAX + 1), a[0])
+    db().commit()
+    return redirect(url_for("article", ref=ref, ok=erreur or "Photo enregistrée ✓"))
+
+
+def enregistrer_photo_article(ref, donnees, ancienne):
+    """Enregistre la photo d'un article (remplace l'ancienne). Renvoie un message d'erreur ou None."""
     if len(donnees) > PHOTO_ARTICLE_MAX:
-        return redirect(url_for("article", ref=ref, ok="⚠ Photo trop lourde (10 Mo maximum)."))
+        return "⚠ Photo trop lourde (10 Mo maximum)."
     if donnees.startswith(b"\xff\xd8"):
         ext = "jpg"
     elif donnees.startswith(b"\x89PNG"):
@@ -1396,18 +1405,50 @@ def article_photo(ref):
     elif donnees[:4] == b"RIFF" and donnees[8:12] == b"WEBP":
         ext = "webp"
     else:
-        return redirect(url_for("article", ref=ref, ok="⚠ Ce fichier n'est pas une photo JPEG, PNG ou WebP."))
-    if a[0]:  # ancienne photo
+        return "⚠ Ce fichier n'est pas une photo JPEG, PNG ou WebP."
+    if ancienne:
         try:
-            os.remove(os.path.join(PHOTOS_ARTICLES, a[0]))
+            os.remove(os.path.join(PHOTOS_ARTICLES, ancienne))
         except OSError:
             pass
     nom = nom_photo_article(ref, ext)
     with open(os.path.join(PHOTOS_ARTICLES, nom), "wb") as f:
         f.write(donnees)
     db().execute("UPDATE articles SET photo = ?, modifie = ? WHERE reference = ?", (nom, int(time.time() * 1000), ref))
-    db().commit()
-    return redirect(url_for("article", ref=ref, ok="Photo enregistrée ✓"))
+    return None
+
+
+# ---- photos du catalogue en ligne (www.cliteur.be) : rangées par référence sur la page du catalogue
+SITE_CATALOGUE = "https://www.cliteur.be/"
+
+
+def telecharger(url, maxi=PHOTO_ARTICLE_MAX + 1, delai=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (inventaire Cliteur)"})
+    with urllib.request.urlopen(req, timeout=delai) as r:
+        return r.read(maxi)
+
+
+def photos_du_catalogue(html, base):
+    """{référence: url de la photo} : chaque « Réf. XXX » prend la dernière photo qui la précède
+    (et qui suit la référence précédente ; « Photo à venir » = pas de photo)."""
+    def marque(m):
+        attr = (re.search(r"\bdata-src\s*=\s*[\"']([^\"']+)", m.group(0), re.I)
+                or re.search(r"\bsrc\s*=\s*[\"']([^\"']+)", m.group(0), re.I))
+        if not attr or attr.group(1).startswith("data:"):
+            return " "
+        return f" \x00IMG {urllib.parse.urljoin(base, html_mod.unescape(attr.group(1)))}\x00 "
+    texte = re.sub(r"<img\b[^>]*>", marque, html, flags=re.I)
+    texte = re.sub(r"<(script|style)\b.*?</\1>", " ", texte, flags=re.I | re.S)
+    texte = html_mod.unescape(re.sub(r"<[^>]+>", " ", texte))
+    resultat, photo = {}, None
+    for m in re.finditer(r"\x00IMG (\S+)\x00|R[ée]f(?:[ée]rence)?\.?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-_/]*)", texte):
+        if m.group(1):
+            photo = m.group(1)
+        else:
+            if photo and m.group(2).lower() not in {k.lower() for k in resultat}:
+                resultat[m.group(2)] = photo
+            photo = None
+    return resultat
 
 
 @app.post("/article/<path:ref>/photo/supprimer")
@@ -2670,6 +2711,17 @@ PAGE_MAINTENANCE = """
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
   </div>
+  <div class="carte-maint">
+   <h3>🌐 Photos du site cliteur.be</h3>
+   <p class="nom">Va lire le catalogue en ligne et met sur chaque article la photo du site qui porte la même référence
+    (Réf. NV1 → article NV1). Les descriptions ne sont pas modifiées.</p>
+   <form method="post" action="/maintenance/photos-site" class="pile" style="max-width:none"
+     onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = '⏳ Récupération en cours… (jusqu’à une minute)';">
+    <input name="site" value="https://www.cliteur.be/" style="padding:9px 12px">
+    <label class="coche"><input type="checkbox" name="remplacer"> Remplacer aussi les photos déjà présentes</label>
+    <button class="petit plein">🌐 Récupérer les photos</button>
+   </form>
+  </div>
   <div class="carte-maint zone-danger">
    <h3>🧹 Remettre le stock à zéro</h3>
    {% if not mdp_defini %}
@@ -2776,6 +2828,53 @@ def maintenance_stock_zero():
     db().commit()
     return redirect(url_for("maintenance", ok="Stock remis à zéro ✓ — copie de l'ancien stock : "
                                               + os.path.basename(fichier)))
+
+
+@app.post("/maintenance/photos-site")
+def maintenance_photos_site():
+    site = (request.form.get("site") or SITE_CATALOGUE).strip()
+    if not re.match(r"https?://", site):
+        site = "https://" + site
+    remplacer = bool(request.form.get("remplacer"))
+    try:
+        page = telecharger(site, maxi=8 * 1024 * 1024).decode("utf-8", errors="replace")
+    except Exception as e:
+        return redirect(url_for("maintenance", err=f"Impossible de lire {site} ({e}). Le Raspberry a-t-il accès à Internet ?"))
+    trouvees = photos_du_catalogue(page, site)
+    if not trouvees:
+        return redirect(url_for("maintenance", err=f"Aucune photo avec référence trouvée sur {site}."))
+    articles = {a["reference"].lower(): a for a in db().execute("SELECT reference, photo FROM articles")}
+    a_faire, deja, inconnues = [], 0, []
+    for ref, url in trouvees.items():
+        a = articles.get(ref.lower())
+        if a is None:
+            inconnues.append(ref)
+        elif a["photo"] and url_photo_article(a["photo"]) and not remplacer:
+            deja += 1
+        else:
+            a_faire.append((a["reference"], a["photo"], url))
+    from concurrent.futures import ThreadPoolExecutor
+    def charger(t):
+        try:
+            return t, telecharger(t[2]), None
+        except Exception as e:
+            return t, None, str(e)
+    ok, erreurs = 0, []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for (ref, ancienne, url), donnees, err in pool.map(charger, a_faire):
+            err = err or enregistrer_photo_article(ref, donnees, ancienne)
+            if err:
+                erreurs.append(ref)
+            else:
+                ok += 1
+    db().commit()
+    message = (f"Photos du site : {ok} article(s) mis à jour ✓ — {len(trouvees)} photo(s) trouvée(s) sur le site, "
+               f"{deja} article(s) avaient déjà une photo (gardée)")
+    if inconnues:
+        message += f", {len(inconnues)} référence(s) du site absentes des articles ({', '.join(inconnues[:8])}{' …' if len(inconnues) > 8 else ''})"
+    if erreurs:
+        message += f", échec pour : {', '.join(erreurs[:8])}"
+    return redirect(url_for("maintenance", ok=message + "."))
 
 
 @app.post("/maintenance/caisse")

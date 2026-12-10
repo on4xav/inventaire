@@ -1491,8 +1491,19 @@ PAGE_CAISSE = """
 <div class="pos">
  <section class="pos-articles">
   <div class="pos-haut">
-   <input id="scan" class="recherche" placeholder="🔍 Scanner un code-barres ou chercher un article (référence, nom)…" autocomplete="off" autofocus>
+   <input id="scan" class="recherche" placeholder="🔍 N° d'article, code-barres ou nom… (3*06885 = 3 pièces)" autocomplete="off" autofocus>
+   <button class="petit" id="bascule-pave" title="Pavé numérique">🔢</button>
   </div>
+  <div id="pave" class="pave">
+   <div class="pave-touches">
+    <button data-t="7">7</button><button data-t="8">8</button><button data-t="9">9</button><button data-t="⌫" class="gris">⌫</button>
+    <button data-t="4">4</button><button data-t="5">5</button><button data-t="6">6</button><button data-t="C" class="gris">C</button>
+    <button data-t="1">1</button><button data-t="2">2</button><button data-t="3">3</button><button data-t="×" class="gris" title="Quantité × article">×</button>
+    <button data-t="0" class="large">0</button><button data-t="-">-</button><button data-t="OK" class="ok-touche">OK</button>
+   </div>
+   <div class="pave-aide">Tapez le <b>n° d'article</b> puis <b>OK</b>.<br>Plusieurs pièces : <b>3 × n°</b> puis OK.</div>
+  </div>
+  <div id="message" class="pos-message"></div>
   <div class="pos-cats" id="cats"></div>
   <div class="pos-grille" id="grille"></div>
  </section>
@@ -1613,14 +1624,47 @@ $('lignes').addEventListener('click', e => {
   dessinerTicket();
 });
 $('scan').addEventListener('input', dessinerGrille);
-$('scan').addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
-  const v = $('scan').value.trim(); if (!v) return;
-  // Lecteur de codes-barres : code exact ou référence exacte -> ajout direct
-  const a = ARTICLES.find(x => x.code_barre && x.code_barre === v) || ARTICLES.find(x => norm(x.reference) === norm(v));
-  if (a) { ajouter(a); $('scan').value = ''; dessinerGrille(); }
-  else { const l = ARTICLES.filter(x => norm(x.reference).includes(norm(v)) || norm(x.nom).includes(norm(v)));
-         if (l.length === 1) { ajouter(l[0]); $('scan').value = ''; dessinerGrille(); } }
+
+// ---- saisie du n° d'article (clavier, lecteur de codes-barres ou pavé numérique)
+const sansZeros = s => norm(s).replace(/^0+(?=.)/, '');
+function message(texte, ok) {
+  $('message').textContent = texte; $('message').className = 'pos-message ' + (ok ? 'bon' : 'mauvais');
+  clearTimeout(message.t); message.t = setTimeout(() => { $('message').textContent = ''; }, 4000);
+}
+function trouver(v) {
+  return ARTICLES.find(x => x.code_barre && x.code_barre === v)                 // code-barres exact
+    || ARTICLES.find(x => norm(x.reference) === norm(v))                          // n° d'article exact
+    || ARTICLES.find(x => sansZeros(x.reference) === sansZeros(v))                // 6885 = 06885
+    || (l => l.length === 1 ? l[0] : null)(ARTICLES.filter(x =>                   // un seul résultat
+         norm(x.reference).includes(norm(v)) || norm(x.nom).includes(norm(v))));
+}
+function valider_saisie() {
+  let v = $('scan').value.trim(); if (!v) return;
+  let q = 1;
+  const m = v.match(/^(\\d+)\\s*[x×*]\\s*(.+)$/i);                                    // 3*06885, 3 x 06885
+  if (m) { q = parseInt(m[1], 10); v = m[2].trim(); }
+  const a = trouver(v);
+  if (!a) { message('✖ Article « ' + v + ' » introuvable', false); return; }
+  const avant = panier.length;
+  for (let i = 0; i < q; i++) { ajouter(a); if (i === 0 && panier.length === avant && !panier.some(l => l.reference === a.reference)) return; }
+  message('✔ ' + q + ' × ' + a.reference + (a.nom ? ' — ' + a.nom : ''), true);
+  $('scan').value = ''; dessinerGrille();
+}
+$('scan').addEventListener('keydown', e => { if (e.key === 'Enter') valider_saisie(); });
+$('pave').addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  const c = t.dataset.t, champ = $('scan');
+  if (c === 'OK') valider_saisie();
+  else if (c === 'C') champ.value = '';
+  else if (c === '⌫') champ.value = champ.value.slice(0, -1);
+  else if (c === '×') { if (/^\\d+$/.test(champ.value)) champ.value += '×'; }
+  else champ.value += c;
+  dessinerGrille();
+});
+try { if (localStorage.getItem('pave') === 'cache') $('pave').classList.add('cache'); } catch (e) {}
+$('bascule-pave').addEventListener('click', () => {
+  $('pave').classList.toggle('cache');
+  try { localStorage.setItem('pave', $('pave').classList.contains('cache') ? 'cache' : 'visible'); } catch (e) {}
 });
 $('vider').addEventListener('click', () => { if (panier.length && confirm('Annuler le ticket en cours ?')) { panier = []; dessinerTicket(); } });
 
@@ -1674,12 +1718,26 @@ STYLE_CAISSE = """<style>
  .pos{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;align-items:start}
  @media(max-width:900px){.pos{grid-template-columns:1fr}}
  .pos-articles{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px}
- .pos-haut input{width:100%;font-size:18px;padding:12px 14px}
+ .pos-haut{display:flex;gap:8px}
+ .pos-haut input{flex:1;font-size:18px;padding:12px 14px;min-width:0}
+ .pos-haut .petit{font-size:22px;padding:4px 14px}
+ .pave{display:flex;gap:16px;align-items:center;margin-top:10px;flex-wrap:wrap}
+ .pave.cache{display:none}
+ .pave-touches{display:grid;grid-template-columns:repeat(4,64px);gap:7px}
+ .pave-touches button{height:56px;border-radius:11px;border:1px solid #c9d6e8;background:#fff;font-size:22px;font-weight:700;
+   cursor:pointer;font-family:inherit;color:var(--texte)}
+ .pave-touches button:active{transform:scale(.95);background:var(--bleu-c)}
+ .pave-touches .gris{background:#f1f4f8;color:var(--gris)}
+ .pave-touches .large{grid-column:span 2}
+ .pave-touches .ok-touche{background:var(--vert);color:#fff;border-color:var(--vert)}
+ .pave-aide{color:var(--gris);font-size:14px;line-height:1.6}
+ .pos-message{min-height:22px;margin-top:8px;font-weight:600;font-size:15px}
+ .pos-message.bon{color:var(--vert)} .pos-message.mauvais{color:var(--rouge)}
  .pos-cats{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
  .pos-cats button{padding:9px 16px;border-radius:999px;border:1px solid #c9d6e8;background:#fff;color:var(--bleu);
    font-weight:600;font-size:15px;cursor:pointer;font-family:inherit}
  .pos-cats button.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
- .pos-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:calc(100vh - 300px);
+ .pos-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:calc(100vh - 330px);
    overflow:auto;padding:2px}
  .tuile{display:flex;flex-direction:column;align-items:center;gap:3px;background:#f8fafc;border:1px solid var(--bord);
    border-radius:12px;padding:10px 8px;cursor:pointer;font-family:inherit;text-align:center;min-height:170px;

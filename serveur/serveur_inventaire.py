@@ -18,6 +18,7 @@ Base de données : inventaire.db (SQLite) à côté de ce script.
 """
 import csv
 import hashlib
+import hmac
 import io
 import os
 import re
@@ -719,6 +720,12 @@ PAGE = """<!doctype html>
  input,textarea{font-family:inherit}
  .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:start}
  .carte-maint{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:var(--ombre)}
+ .carte-maint.zone-danger{border-top:5px solid var(--rouge)}
+ .pile{display:flex;flex-direction:column;gap:8px;max-width:340px}
+ .pile input[type=password]{padding:10px 12px;font-size:16px}
+ .coche{display:flex;gap:8px;align-items:center;font-weight:600}
+ .coche input{width:auto}
+ .plein-rouge{background:var(--rouge)!important;color:#fff!important;padding:11px 14px!important;font-size:16px!important}
  .carte-maint h3{margin:0 0 6px;font-size:18px} .carte-maint p{margin:4px 0 10px}
  .carte-maint.avenir{background:transparent;box-shadow:none;border:2px dashed #c9d3df;color:#8a97a6}
  .apercu{display:flex;align-items:center;justify-content:center;height:110px;border:2px dashed #c9d3df;
@@ -2564,6 +2571,34 @@ PAGE_MAINTENANCE = """
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
   </div>
+  <div class="carte-maint zone-danger">
+   <h3>🧹 Remettre le stock à zéro</h3>
+   {% if not mdp_defini %}
+   <p class="nom">Protégé par un mot de passe. Choisissez-le d'abord (4 caractères minimum) : il sera demandé à chaque remise à zéro.</p>
+   <form method="post" action="/maintenance/mot-de-passe" class="pile">
+    <input type="password" name="nouveau" placeholder="Nouveau mot de passe" required minlength="4" autocomplete="new-password">
+    <input type="password" name="confirmation" placeholder="Confirmer le mot de passe" required autocomplete="new-password">
+    <button class="petit plein">Définir le mot de passe</button>
+   </form>
+   {% else %}
+   <p class="nom">Tout le stock repart de <b>0</b> partout : comptages, ventes et transferts ne comptent plus, les demandes de
+    recomptage sont retirées. Les articles, prix, emplacements et l'historique des ventes sont gardés.
+    Une copie du stock actuel est enregistrée avant (dossier <i>donnees/archives</i>).</p>
+   <form method="post" action="/maintenance/stock-zero" class="pile"
+     onsubmit="return confirm('Remettre TOUT le stock à zéro ?\\nCette opération ne peut pas être annulée.');">
+    <input type="password" name="mdp" placeholder="Mot de passe" required autocomplete="current-password">
+    <label class="coche"><input type="checkbox" name="confirme" required> Je veux remettre tout le stock à zéro</label>
+    <button class="petit rouge plein-rouge">🧹 Remettre le stock à zéro</button>
+   </form>
+   <details style="margin-top:12px"><summary class="nom" style="cursor:pointer">Changer le mot de passe</summary>
+    <form method="post" action="/maintenance/mot-de-passe" class="pile" style="margin-top:8px">
+     <input type="password" name="ancien" placeholder="Mot de passe actuel" required autocomplete="current-password">
+     <input type="password" name="nouveau" placeholder="Nouveau mot de passe" required minlength="4" autocomplete="new-password">
+     <input type="password" name="confirmation" placeholder="Confirmer" required autocomplete="new-password">
+     <button class="petit">Changer</button>
+    </form></details>
+   {% endif %}
+  </div>
   <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
  </div>
 </main></body></html>"""
@@ -2578,8 +2613,70 @@ def maintenance():
         nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
+        mdp_defini=bool(reglage("mdp_stock")),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
+
+
+def hacher_mdp(mdp, sel=None):
+    sel = sel or os.urandom(16).hex()
+    return sel + "$" + hashlib.pbkdf2_hmac("sha256", mdp.encode("utf-8"), bytes.fromhex(sel), 200_000).hex()
+
+
+def mdp_correct(mdp):
+    enregistre = reglage("mdp_stock")
+    if not enregistre or "$" not in enregistre:
+        return False
+    ok = hmac.compare_digest(hacher_mdp(mdp, enregistre.split("$")[0]), enregistre)
+    if not ok:
+        time.sleep(1.5)  # freine les essais au hasard
+    return ok
+
+
+@app.post("/maintenance/mot-de-passe")
+def maintenance_mot_de_passe():
+    f = request.form
+    if reglage("mdp_stock") and not mdp_correct(f.get("ancien") or ""):
+        return redirect(url_for("maintenance", err="Mot de passe actuel incorrect."))
+    nouveau = f.get("nouveau") or ""
+    if len(nouveau) < 4:
+        return redirect(url_for("maintenance", err="Mot de passe trop court (4 caractères minimum)."))
+    if nouveau != (f.get("confirmation") or ""):
+        return redirect(url_for("maintenance", err="Les deux mots de passe ne sont pas identiques."))
+    ecrire_reglage("mdp_stock", hacher_mdp(nouveau))
+    return redirect(url_for("maintenance", ok="Mot de passe enregistré ✓"))
+
+
+@app.post("/maintenance/stock-zero")
+def maintenance_stock_zero():
+    if not reglage("mdp_stock"):
+        return redirect(url_for("maintenance", err="Définissez d'abord un mot de passe."))
+    if not mdp_correct(request.form.get("mdp") or ""):
+        return redirect(url_for("maintenance", err="Mot de passe incorrect : le stock n'a pas été modifié."))
+    if not request.form.get("confirme"):
+        return redirect(url_for("maintenance", err="Cochez la case de confirmation."))
+    inv = inventaire_actif()
+    maintenant = datetime.now()
+    # Copie de sécurité du stock tel qu'il était
+    dossier = os.path.join(DONNEES, "archives")
+    os.makedirs(dossier, exist_ok=True)
+    fichier = os.path.join(dossier, f"stock_avant_remise_a_zero_{maintenant:%Y%m%d_%H%M%S}.csv")
+    noms = {a["reference"]: a["nom"] for a in db().execute("SELECT reference, nom FROM articles")}
+    with open(fichier, "w", encoding="utf-8-sig", newline="") as sortie:
+        w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
+        w.writerow(["reference", "nom", "emplacement", "compte", "vendu", "transferts", "stock"])
+        for (ref, empl), v in sorted(stock_actuel(inv["id"]).items(),
+                                     key=lambda x: (cle_naturelle(x[0][0]), cle_naturelle(x[0][1]))):
+            w.writerow([ref, noms.get(ref, ""), empl, v["compte"], -v["vendu"], v["transf"], v["stock"]])
+    # Nouvel inventaire vide : le stock repart de zéro (l'ancien reste en base et exportable)
+    db().execute("UPDATE inventaires SET actif = 0")
+    db().execute("INSERT INTO inventaires (nom, debut, actif) VALUES (?, ?, 1)",
+                 (f"Stock remis à zéro le {maintenant:%d/%m/%Y %H:%M}", maintenant.strftime("%Y-%m-%d %H:%M:%S")))
+    db().execute("UPDATE recomptages SET statut = 'annule', fait = ? WHERE statut = 'ouvert'",
+                 (maintenant.strftime("%Y-%m-%d %H:%M:%S"),))
+    db().commit()
+    return redirect(url_for("maintenance", ok="Stock remis à zéro ✓ — copie de l'ancien stock : "
+                                              + os.path.basename(fichier)))
 
 
 @app.post("/maintenance/caisse")

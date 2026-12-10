@@ -692,6 +692,10 @@ PAGE = """<!doctype html>
  .form-transfert{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
  .form-transfert label{font-weight:700;font-size:13px;color:var(--gris)}
  .form-transfert select,.form-transfert input{margin-top:4px;min-height:40px}
+ .deplacer{background:#fff8e6;border:1px solid #f0d48a;border-radius:10px;padding:10px 14px;margin:8px 0 4px;
+   display:flex;flex-direction:column;gap:6px;max-width:520px}
+ form.fiche .deplacer label.coche{display:flex;margin:0;font-weight:500;text-transform:none;letter-spacing:0;color:var(--texte);font-size:15px}
+ form.fiche .deplacer input{width:auto;margin:0}
  .bloc.alerte-rouge{border-left:6px solid var(--rouge)} .bloc.alerte-orange{border-left:6px solid var(--orange)}
  .bloc-titre{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--bord)}
  .bloc-titre h3{margin:0;font-size:17px}
@@ -1167,13 +1171,34 @@ PAGE_ARTICLE = """
   <input name="stock_min" value="{{ a.stock_min or '' }}" inputmode="numeric" placeholder="0 = pas d'alerte">
   <label>Emplacement habituel</label>
   <div class="ligne-cat">
-   <select name="emplacement" style="min-width:240px">
+   <select name="emplacement" id="empl-habituel" data-avant="{{ a.emplacement }}" style="min-width:240px">
     <option value="" {% if not a.emplacement %}selected{% endif %}>(aucun)</option>
     {% for e in emplacements %}<option value="{{ e }}" {% if a.emplacement == e %}selected{% endif %}>{{ e }}</option>{% endfor %}
     {% if a.emplacement and a.emplacement not in emplacements %}<option value="{{ a.emplacement }}" selected>{{ a.emplacement }}</option>{% endif %}
    </select>
    <a class="lien" href="/emplacements">Gérer les emplacements</a>
   </div>
+  {% set en_stock = stock_art|selectattr("stock", "gt", 0)|list %}
+  {% if en_stock %}<div id="deplacer" class="deplacer" style="display:none">
+   <b>📦 Déplacer aussi le stock vers <span id="vers"></span> ?</b>
+   <div class="nom">Changer l'emplacement habituel ne déplace pas les pièces : cochez ce qui a été déplacé.</div>
+   {% for s in en_stock %}<label class="coche"><input type="checkbox" name="deplacer" value="{{ s.emplacement }}"
+     {% if s.emplacement == a.emplacement or (en_stock|length == 1 and s.emplacement != magasin) %}checked{% endif %}>
+     {{ s.stock }} pcs actuellement à « {{ s.emplacement or 'sans emplacement' }} »{% if s.emplacement == magasin and magasin %} (magasin){% endif %}</label>{% endfor %}
+  </div>
+  <script>
+  (function () {
+    const sel = document.getElementById('empl-habituel'), zone = document.getElementById('deplacer');
+    const maj = () => {
+      const change = sel.value !== sel.dataset.avant && sel.value !== '';
+      zone.style.display = change ? '' : 'none';
+      document.getElementById('vers').textContent = '« ' + sel.value + ' »';
+      zone.querySelectorAll('input').forEach(c => { c.disabled = !change || c.value === sel.value;
+        c.parentNode.style.opacity = c.disabled && change ? .45 : 1; });
+    };
+    sel.addEventListener('change', maj); maj();
+  })();
+  </script>{% endif %}
   <label>Code-barres</label>
   <input name="code_barre" value="{{ a.code_barre or '' }}" placeholder="Scanner ou taper le code existant" autocomplete="off">
   {% if not a.code_barre %}<label style="text-transform:none;letter-spacing:0;font-weight:600;color:var(--texte);font-size:15px">
@@ -1351,7 +1376,22 @@ def article(ref):
             db().commit()
             if not ref:  # nouvel article : on reste sur sa fiche pour ajouter photo / étiquette
                 return redirect(url_for("article", ref=reference, ok=f"Article {reference} créé ✓"))
-            return redirect(url_for("articles", ok=f"Fiche {reference} enregistrée ✓"))
+            # Stock déplacé avec l'emplacement habituel (transferts vers le nouvel emplacement)
+            nouvel_empl = (f.get("emplacement") or "").strip()[:60]
+            deplaces = []
+            if nouvel_empl and nouvel_empl != (a["emplacement"] or ""):
+                stocks = stock_actuel(inv["id"])
+                for e in dict.fromkeys(f.getlist("deplacer")):
+                    q = stocks.get((reference, e), {}).get("stock", 0)
+                    if e != nouvel_empl and q > 0:
+                        ok, _ = transferer(reference, e, nouvel_empl, q)
+                        if ok:
+                            deplaces.append(f"{q} pcs de « {e or '—'} »")
+            message = f"Fiche {reference} enregistrée ✓"
+            if deplaces:
+                message += f" — stock déplacé vers « {nouvel_empl} » : {', '.join(deplaces)}"
+                return redirect(url_for("article", ref=reference, ok=message))
+            return redirect(url_for("articles", ok=message))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
                   "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0,
                   "stock_min": 0}

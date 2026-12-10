@@ -3483,4 +3483,12 @@ def installer_maj():
 initialiser()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=PORT)
+    # « :: » = IPv6 ET IPv4 : le nom du Raspberry (inventaire.local, ou le nom donné par le routeur) renvoie souvent
+    # une adresse IPv6 ; en écoutant seulement en IPv4, la connexion par le nom était refusée alors que l'IP marchait.
+    try:
+        import socket
+        socket.socket(socket.AF_INET6).close()
+        hote = "::"
+    except OSError:  # pas d'IPv6 sur ce système
+        hote = "0.0.0.0"
+    app.run(host=hote, port=PORT)

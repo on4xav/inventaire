@@ -353,7 +353,7 @@ def stock_actuel(inv_id):
         cle = (r[0], r[1])
         if r[2] > depuis.get(cle, ""):
             depuis[cle] = r[2]
-    vide = lambda: {"compte": 0, "vendu": 0, "transf": 0}
+    vide = lambda: {"compte": 0, "vendu": 0, "transf": 0, "recu": 0, "envoye": 0}
     res = {}
     for ref, empl, date, pieces in db().execute(
             f"SELECT reference, emplacement, date, {PIECES_LIGNE} FROM saisies WHERE inventaire = ?", (inv_id,)):
@@ -362,7 +362,10 @@ def stock_actuel(inv_id):
     for ref, empl, date, q, genre in db().execute(
             "SELECT reference, emplacement, date, quantite, type FROM mouvements WHERE inventaire = ?", (inv_id,)):
         if date >= depuis.get((ref, empl), ""):
-            res.setdefault((ref, empl), vide())["transf" if genre == "transfert" else "vendu"] += q or 0
+            v = res.setdefault((ref, empl), vide())
+            v["transf" if genre == "transfert" else "vendu"] += q or 0
+            if genre == "transfert":
+                v["recu" if (q or 0) > 0 else "envoye"] += abs(q or 0)
     for cle, v in res.items():
         v["mouv"] = v["vendu"] + v["transf"]
         v["stock"] = v["compte"] + v["mouv"]
@@ -1189,9 +1192,9 @@ PAGE_ARTICLE = """
   {% set en_stock = stock_art|selectattr("stock", "gt", 0)|list %}
   {% if en_stock %}<div id="deplacer" class="deplacer" style="display:none">
    <b>📦 Déplacer aussi le stock vers <span id="vers"></span> ?</b>
-   <div class="nom">Changer l'emplacement habituel ne déplace pas les pièces : cochez ce qui a été déplacé.</div>
-   {% for s in en_stock %}<label class="coche"><input type="checkbox" name="deplacer" value="{{ s.emplacement }}"
-     {% if s.emplacement == a.emplacement or (en_stock|length == 1 and s.emplacement != magasin) %}checked{% endif %}>
+   <div class="nom">Changer l'emplacement habituel ne déplace pas les pièces. Cochez seulement si les pièces ont
+    vraiment été déplacées (un transfert sera enregistré).</div>
+   {% for s in en_stock %}<label class="coche"><input type="checkbox" name="deplacer" value="{{ s.emplacement }}">
      {{ s.stock }} pcs actuellement à « {{ s.emplacement or 'sans emplacement' }} »{% if s.emplacement == magasin and magasin %} (magasin){% endif %}</label>{% endfor %}
   </div>
   <script>
@@ -2668,7 +2671,7 @@ PAGE_STOCK = """
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
    <td>{% for e, q, v in l.detail %}<div class="empl-ligne"><span class="puce" style="{{ 'color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : <b>{{ q }}</b></span>
-     {% if v.vendu or v.transf or v.depuis %}<span class="calcul">{% if v.depuis %}↻ recompté le {{ v.depuis[8:10] }}/{{ v.depuis[5:7] }} {{ v.depuis[11:16] }} : {% endif %}compté {{ v.compte }}{% if v.vendu %} − vendu {{ -v.vendu }}{% endif %}{% if v.transf %} {{ '+' if v.transf > 0 else '−' }} transféré {{ v.transf|abs }}{% endif %}</span>{% endif %}</div>{% endfor %}</td>
+     {% if v.vendu or v.recu or v.envoye or v.depuis %}<span class="calcul">{% if v.depuis %}↻ recompté le {{ v.depuis[8:10] }}/{{ v.depuis[5:7] }} {{ v.depuis[11:16] }} : {% endif %}compté {{ v.compte }}{% if v.vendu %} − vendu {{ -v.vendu }}{% endif %}{% if v.recu %} + reçu {{ v.recu }}{% endif %}{% if v.envoye %} − envoyé {{ v.envoye }}{% endif %}</span>{% endif %}</div>{% endfor %}</td>
    <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
    <td class="n {{ '' if l.transf else 'vide' }}">{{ '%+d'|format(l.transf) if l.transf else "—" }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>

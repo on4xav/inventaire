@@ -393,117 +393,207 @@ PAGE = """<!doctype html>
 <meta http-equiv="refresh" content="10">
 <title>Inventaire</title>
 <style>
- body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f9;color:#1d2733}
- header{background:#1F5FAD;color:#fff;padding:14px 18px}
- header h1{margin:0;font-size:20px} header small{opacity:.85}
- main{padding:14px 18px;max-width:1100px}
- .chiffres{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px}
- .carte{background:#fff;border-radius:8px;padding:10px 16px;box-shadow:0 1px 3px #0002}
- .carte b{display:block;font-size:24px}
- .boutons a,.boutons button{display:inline-block;margin:0 6px 8px 0;padding:8px 12px;border-radius:6px;
-   background:#1F5FAD;color:#fff;text-decoration:none;border:0;font-size:14px;cursor:pointer}
- .boutons .secondaire{background:#fff;color:#1F5FAD;border:1px solid #1F5FAD}
- table{border-collapse:collapse;width:100%;background:#fff;margin-bottom:18px;box-shadow:0 1px 3px #0002}
- th,td{padding:6px 10px;border-bottom:1px solid #e3e7ee;text-align:left;font-size:14px}
- th{background:#e9eef6} td.n{text-align:right;font-variant-numeric:tabular-nums}
- .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px} @media(max-width:800px){.cols{grid-template-columns:1fr}}
- form.nouveau{display:inline}
- img.mini{height:42px;width:56px;object-fit:cover;border-radius:4px;vertical-align:middle}
- form.filtre{margin-bottom:12px;font-size:15px} form.filtre select{font-size:15px;padding:4px}
- .menu{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
- .menu a{position:relative;display:inline-flex;align-items:center;gap:7px;padding:9px 16px;border-radius:999px;
-   background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.35);color:#fff;text-decoration:none;
-   font-weight:600;font-size:15px;transition:background .15s}
- .menu a:hover{background:rgba(255,255,255,.28)}
- .menu a.actif{background:#fff;color:#1F5FAD;border-color:#fff;box-shadow:0 2px 6px #0003}
+ :root{--bleu:#1F5FAD;--bleu-f:#163f78;--bleu-c:#e8f0fb;--fond:#eef2f7;--texte:#1b2430;--gris:#64748b;
+   --bord:#e3e8ef;--orange:#E07A1F;--vert:#2E7D32;--rouge:#C62828;--ombre:0 1px 2px #0f172a0d,0 4px 14px #0f172a0f}
+ *{box-sizing:border-box}
+ body{font-family:"Segoe UI",Roboto,system-ui,-apple-system,sans-serif;margin:0;background:var(--fond);color:var(--texte);
+   font-size:15px;line-height:1.45}
+ a{color:var(--bleu)}
+ /* ---- en-tête ---- */
+ header{background:linear-gradient(135deg,#2468bd 0%,var(--bleu) 45%,var(--bleu-f) 100%);color:#fff;
+   padding:18px max(18px,calc((100% - 1400px)/2)) 16px;box-shadow:0 2px 10px #0f172a26}
+ header::after{content:"";display:block;clear:both}
+ header h1{margin:0;font-size:24px;font-weight:700;letter-spacing:-.2px}
+ header small{opacity:.8;font-size:13px}
+ img.logo{float:right;max-height:70px;max-width:230px;margin:0 0 8px 18px;background:#fff;border-radius:12px;
+   padding:6px 10px;box-shadow:0 2px 8px #0003}
+ .menu{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+ .menu a{position:relative;display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:999px;
+   background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);color:#fff;text-decoration:none;
+   font-weight:600;font-size:15px;transition:background .15s,transform .15s}
+ .menu a:hover{background:rgba(255,255,255,.24);transform:translateY(-1px)}
+ .menu a.actif{background:#fff;color:var(--bleu);border-color:#fff;box-shadow:0 3px 10px #0f172a33}
  .menu .icone{font-size:17px;line-height:1}
  .menu .pastille{position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;
-   background:#FF9800;border:2px solid #1F5FAD}
- header{padding-bottom:14px}
- header::after{content:"";display:block;clear:both}
- img.logo{float:right;max-height:72px;max-width:220px;margin:0 0 8px 16px;background:#fff;
-   border-radius:8px;padding:5px;box-shadow:0 1px 4px #0003}
- .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
- .carte-maint{background:#fff;border-radius:10px;padding:16px 18px;box-shadow:0 1px 3px #0002}
- .carte-maint h3{margin:0 0 4px;font-size:18px} .carte-maint p{margin:4px 0 10px}
- .apercu{display:flex;align-items:center;justify-content:center;height:110px;border:2px dashed #c9d3df;
-   border-radius:8px;margin:10px 0;background:#f8fafc;color:#8a97a6}
- .apercu img{max-height:96px;max-width:90%}
- @media(max-width:600px){img.logo{max-height:44px;max-width:110px;margin-left:10px}}
- .cartes{align-items:start}
+   background:#FF9800;border:2px solid var(--bleu)}
+ .bandeau{background:#FFF4D6;border-bottom:1px solid #EBCB75;padding:11px max(18px,calc((100% - 1400px)/2));font-size:15px}
+ .bandeau a{font-weight:700;color:var(--bleu)}
+ main{max-width:1400px;margin:0 auto;padding:22px 18px 40px}
+ /* ---- chiffres ---- */
+ .chiffres{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:18px}
+ .carte{position:relative;background:#fff;border-radius:14px;padding:16px 18px 14px;box-shadow:var(--ombre);
+   border-top:4px solid var(--bleu);overflow:hidden}
+ .carte b{display:block;font-size:28px;font-weight:700;letter-spacing:-.5px;line-height:1.15}
+ .carte span.lib{color:var(--gris);font-size:13px;text-transform:uppercase;letter-spacing:.4px;font-weight:600}
+ .carte .ic{position:absolute;right:14px;top:12px;font-size:26px;opacity:.9}
+ .carte .sous{display:block;color:var(--orange);font-size:12.5px;margin-top:3px}
+ .carte.valeur{border-top-color:var(--vert)} .carte.valeur b{color:var(--vert)}
+ .carte.pieces{border-top-color:var(--orange)} .carte.app{border-top-color:#7b61c9}
+ /* ---- barre d'outils ---- */
+ .outils{display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:#fff;border-radius:14px;padding:12px 14px;
+   box-shadow:var(--ombre);margin-bottom:22px}
+ .outils .espace{flex:1}
+ form.filtre{display:flex;align-items:center;gap:8px;margin:0;font-weight:600;color:var(--gris);font-size:14px}
+ .boutons{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ .boutons a,.boutons button{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:9px;
+   background:var(--bleu);color:#fff;text-decoration:none;border:1px solid var(--bleu);font-size:14px;font-weight:600;
+   cursor:pointer;font-family:inherit;transition:background .15s,box-shadow .15s}
+ .boutons a:hover,.boutons button:hover{background:var(--bleu-f);box-shadow:0 2px 8px #1f5fad40}
+ .boutons .secondaire{background:#fff;color:var(--bleu);border-color:#c9d6e8}
+ .boutons .secondaire:hover{background:var(--bleu-c);box-shadow:none}
+ form.nouveau{display:inline}
+ /* ---- blocs et tableaux ---- */
+ .bloc{background:#fff;border-radius:14px;box-shadow:var(--ombre);margin-bottom:22px;overflow:hidden}
+ .bloc-titre{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--bord)}
+ .bloc-titre h3{margin:0;font-size:17px}
+ .compte{background:var(--bleu-c);color:var(--bleu);font-weight:700;font-size:12.5px;padding:2px 9px;border-radius:999px}
+ .defile{overflow-x:auto}
+ .bloc table{box-shadow:none;border-radius:0;margin:0}
+ .cols{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:22px;align-items:start}
+ .cols > .bloc{margin-bottom:22px}
+ @media(max-width:1150px){.cols{grid-template-columns:1fr}}
+ h3{font-size:17px}
+ table{border-collapse:separate;border-spacing:0;width:100%;background:#fff;margin-bottom:22px;border-radius:12px;
+   box-shadow:var(--ombre);overflow:hidden}
+ th{background:#f7f9fc;color:var(--gris);font-size:12px;text-transform:uppercase;letter-spacing:.45px;font-weight:700;
+   text-align:left;padding:10px 12px;border-bottom:1px solid var(--bord);white-space:nowrap}
+ td{padding:10px 12px;border-bottom:1px solid #eef1f5;text-align:left;font-size:14.5px;vertical-align:middle}
+ tr:last-child td{border-bottom:0}
+ tbody tr:hover td,table tr:hover td{background:#f7faff}
+ th.n,td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+ td.vide{color:#c0c8d2}
+ td.ref{min-width:210px}
+ .ref-code{font-weight:700;font-size:15px;white-space:nowrap}
+ td.code{white-space:nowrap;font-weight:700}
+ input.recherche{font-size:15px;padding:8px 12px;border:1px solid #c9d3df;border-radius:9px;min-width:240px;font-family:inherit}
+ input.recherche:focus{outline:2px solid #1f5fad55;border-color:var(--bleu)}
+ .boutons .danger{background:#fff;color:var(--rouge);border-color:#efc2c2}
+ .boutons .danger:hover{background:#fdeeee;box-shadow:none}
+ .nom{color:var(--gris);font-size:13px}
+ a.lien{color:var(--bleu);text-decoration:none;font-weight:700} a.lien:hover{text-decoration:underline}
+ .puce{display:inline-block;background:#f1f4f8;border:1px solid var(--bord);border-radius:999px;padding:2px 10px;
+   font-size:13px;white-space:nowrap}
+ .puce.cat{background:var(--bleu-c);border-color:#d3e1f5;color:var(--bleu);font-weight:600;text-decoration:none}
+ .qte{font-weight:700}
+ .part{height:6px;background:#eef2f7;border-radius:4px;overflow:hidden;margin-top:5px;min-width:80px}
+ .part span{display:block;height:100%;background:linear-gradient(90deg,var(--vert),#5bb062);border-radius:4px}
+ .total td{background:#f7f9fc;font-weight:700}
+ .rien{padding:26px 18px;text-align:center;color:var(--gris)}
+ img.mini{height:44px;width:58px;object-fit:cover;border-radius:8px;vertical-align:middle;box-shadow:0 1px 3px #0002}
+ /* ---- formulaires et autres pages ---- */
+ select{font-size:15px;padding:8px 10px;border:1px solid #c9d3df;border-radius:9px;background:#fff;font-family:inherit;color:var(--texte)}
+ input,textarea{font-family:inherit}
+ .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:start}
+ .carte-maint{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:var(--ombre)}
+ .carte-maint h3{margin:0 0 6px;font-size:18px} .carte-maint p{margin:4px 0 10px}
  .carte-maint.avenir{background:transparent;box-shadow:none;border:2px dashed #c9d3df;color:#8a97a6}
- select{font-size:15px;padding:6px 8px;border:1px solid #b9c4d2;border-radius:6px;background:#fff}
- .ligne-cat{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
- .ligne-cat input{font-size:15px;padding:6px;border:1px solid #b9c4d2;border-radius:6px}
- .petit{padding:6px 11px;font-size:14px;border-radius:6px;border:1px solid #1F5FAD;background:#fff;color:#1F5FAD;cursor:pointer}
- .petit.rouge{border-color:#C62828;color:#C62828}
- .petit.plein{background:#1F5FAD;color:#fff}
- .bandeau{background:#FFF3CD;border-bottom:1px solid #E0C36A;padding:10px 18px;font-size:15px}
- .bandeau a{font-weight:600;color:#1F5FAD}
- .nom{color:#5c6b7a;font-size:13px} a.lien{color:#1F5FAD;text-decoration:none;font-weight:600}
- form.fiche label{display:block;margin:10px 0 3px;font-weight:600;font-size:14px}
- form.fiche input,form.fiche select{font-size:16px;padding:7px;width:100%;max-width:420px;box-sizing:border-box}
+ .apercu{display:flex;align-items:center;justify-content:center;height:110px;border:2px dashed #c9d3df;
+   border-radius:10px;margin:10px 0;background:#f8fafc;color:#8a97a6}
+ .apercu img{max-height:96px;max-width:90%}
+ .ligne-cat{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+ .ligne-cat input{font-size:15px;padding:8px 10px;border:1px solid #c9d3df;border-radius:9px}
+ .petit{padding:7px 12px;font-size:14px;border-radius:8px;border:1px solid var(--bleu);background:#fff;color:var(--bleu);
+   cursor:pointer;font-weight:600;font-family:inherit}
+ .petit:hover{background:var(--bleu-c)}
+ .petit.rouge{border-color:var(--rouge);color:var(--rouge)} .petit.rouge:hover{background:#fdeeee}
+ .petit.plein{background:var(--bleu);color:#fff} .petit.plein:hover{background:var(--bleu-f)}
+ form.fiche{background:#fff;border-radius:14px;padding:6px 22px 22px;box-shadow:var(--ombre);max-width:640px}
+ form.fiche label{display:block;margin:14px 0 4px;font-weight:700;font-size:13px;color:var(--gris);text-transform:uppercase;letter-spacing:.4px}
+ form.fiche input,form.fiche select{font-size:16px;padding:9px 11px;width:100%;max-width:440px;border:1px solid #c9d3df;border-radius:9px}
+ form.fiche input:focus,form.fiche select:focus,.ligne-cat input:focus{outline:2px solid #1f5fad55;border-color:var(--bleu)}
  form.fiche > button{display:block}
- form.fiche button,.gros{margin-top:16px;padding:10px 18px;font-size:16px;border-radius:6px;border:0;
-   background:#1F5FAD;color:#fff;cursor:pointer}
- .ok{background:#E3F4E6;border:1px solid #9CCFA6;padding:10px 14px;border-radius:6px;margin-bottom:12px}
- .erreur{background:#FDE7E7;border:1px solid #E5A3A3;padding:10px 14px;border-radius:6px;margin-bottom:12px}
- pre{background:#1d2733;color:#e9eef6;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
+ form.fiche button,.gros{margin-top:18px;padding:11px 20px;font-size:16px;border-radius:10px;border:0;
+   background:var(--bleu);color:#fff;cursor:pointer;font-weight:600;font-family:inherit}
+ .ok{background:#e6f5e9;border:1px solid #a6d6b0;padding:11px 15px;border-radius:10px;margin-bottom:14px}
+ .erreur{background:#fdeaea;border:1px solid #e8aaaa;padding:11px 15px;border-radius:10px;margin-bottom:14px}
+ pre{background:#1b2430;color:#e9eef6;padding:12px;border-radius:10px;overflow:auto;font-size:13px}
+ @media(max-width:640px){.chiffres{grid-template-columns:1fr 1fr;gap:10px} .carte{padding:12px 14px}
+   .carte .ic{font-size:20px} img.logo{max-height:44px;max-width:120px;margin-left:10px}
+   header h1{font-size:20px} .menu a{padding:8px 12px;font-size:14px} .carte b{font-size:24px}}
 </style></head><body>
-<header>{{ logo|safe }}<h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1><small>commencé le {{ inv.debut }} — page actualisée toutes les 10 s</small>
+<header>{{ logo|safe }}<h1>{{ inv.nom }}{% if cat is not none %} — {{ cat or "(sans catégorie)" }}{% endif %}</h1>
+ <small>commencé le {{ inv.debut }} · actualisé toutes les 10 s</small>
  {{ menu|safe }}</header>
 {% if maj.retard %}<div class="bandeau">🔄 Une mise à jour du serveur est disponible ({{ maj.retard }} modification(s)).
  <a href="{{ url_for('page_maj') }}">Voir / installer</a></div>{% endif %}
 <main>
- <form class="filtre" method="get">Catégorie :
-  <select name="categorie" onchange="this.form.submit()">
-   <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
-   {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
-  </select></form>
  <div class="chiffres">
-  <div class="carte"><b>{{ stats.refs }}</b>références</div>
-  <div class="carte"><b>{{ stats.pieces }}</b>pièces</div>
-  <div class="carte"><b>{{ euros(stats.valeur) }}</b>valeur du stock{% if stats.sans_prix %} ({{ stats.sans_prix }} saisie(s) sans prix){% endif %}</div>
-  <div class="carte"><b>{{ stats.saisies }}</b>saisies</div>
-  <div class="carte"><b>{{ stats.appareils }}</b>téléphone(s)</div>
+  <div class="carte"><span class="ic">🏷️</span><b>{{ stats.refs }}</b><span class="lib">références</span></div>
+  <div class="carte pieces"><span class="ic">📦</span><b>{{ stats.pieces }}</b><span class="lib">pièces</span></div>
+  <div class="carte valeur"><span class="ic">💶</span><b>{{ euros(stats.valeur) }}</b><span class="lib">valeur du stock</span>
+   {% if stats.sans_prix %}<span class="sous">⚠ {{ stats.sans_prix }} saisie(s) sans prix</span>{% endif %}</div>
+  <div class="carte"><span class="ic">✍️</span><b>{{ stats.saisies }}</b><span class="lib">saisies</span></div>
+  <div class="carte app"><span class="ic">📱</span><b>{{ stats.appareils }}</b><span class="lib">téléphone(s)</span></div>
  </div>
- <div class="boutons">
-  <a href="{{ url_for('export', inv_id=inv.id, genre='totaux', categorie=filtre) }}">⬇ CSV totaux</a>
-  <a href="{{ url_for('export', inv_id=inv.id, genre='categories', categorie=filtre) }}" class="secondaire">⬇ CSV par catégorie</a>
-  <a href="{{ url_for('export', inv_id=inv.id, genre='emplacements', categorie=filtre) }}" class="secondaire">⬇ CSV par emplacement</a>
-  <a href="{{ url_for('export', inv_id=inv.id, genre='detail', categorie=filtre) }}" class="secondaire">⬇ CSV détail</a>
-  {% if stats_photos %}<a href="{{ url_for('export_photos', inv_id=inv.id) }}" class="secondaire">⬇ Photos ({{ stats_photos }})</a>{% endif %}
-  <form class="nouveau" method="post" action="{{ url_for('nouveau') }}"
-        onsubmit="var n=prompt('Nom du nouvel inventaire ?','Inventaire du {{ aujourdhui }}'); if(!n) return false; this.nom.value=n;">
-   <input type="hidden" name="nom"><button class="secondaire">Nouvel inventaire</button>
-  </form>
+ <div class="outils">
+  <form class="filtre" method="get">Catégorie
+   <select name="categorie" onchange="this.form.submit()">
+    <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
+    {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
+   </select></form>
+  <div class="boutons">
+   <a href="{{ url_for('export', inv_id=inv.id, genre='totaux', categorie=filtre) }}">⬇ Totaux</a>
+   <a href="{{ url_for('export', inv_id=inv.id, genre='categories', categorie=filtre) }}" class="secondaire">⬇ Par catégorie</a>
+   <a href="{{ url_for('export', inv_id=inv.id, genre='emplacements', categorie=filtre) }}" class="secondaire">⬇ Par emplacement</a>
+   <a href="{{ url_for('export', inv_id=inv.id, genre='detail', categorie=filtre) }}" class="secondaire">⬇ Détail</a>
+   {% if stats_photos %}<a href="{{ url_for('export_photos', inv_id=inv.id) }}" class="secondaire">⬇ Photos ({{ stats_photos }})</a>{% endif %}
+  </div>
+  <span class="espace"></span>
+  <div class="boutons">
+   <form class="nouveau" method="post" action="{{ url_for('nouveau') }}"
+         onsubmit="var n=prompt('Nom du nouvel inventaire ?','Inventaire du {{ aujourdhui }}'); if(!n) return false; this.nom.value=n;">
+    <input type="hidden" name="nom"><button class="secondaire">＋ Nouvel inventaire</button>
+   </form>
+  </div>
  </div>
- {% if par_cat|length > 1 or cat is none %}<h3>Par catégorie</h3>
- <table><tr><th>Catégorie</th><th>Références</th><th>Total pièces</th><th>Valeur</th><th>Saisies sans prix</th></tr>
- {% for c in par_cat %}<tr><td><a href="?categorie={{ c.categorie|urlencode }}">{{ c.categorie or "(sans catégorie)" }}</a></td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n"><b>{{ euros(c.valeur) }}</b></td><td class="n">{{ c.sans_prix or "" }}</td></tr>
- {% else %}<tr><td colspan="5">Aucune saisie pour l'instant</td></tr>{% endfor %}
- </table>{% endif %}
  <div class="cols">
-  <div><h3>Totaux par référence</h3>
-   <table><tr><th>Photo</th><th>Référence</th><th>Catégorie</th><th>Gros ctn</th><th>Cartons</th><th>Pièces vrac</th><th>Total pièces</th><th>Prix</th><th>Valeur</th></tr>
-   {% for t in totaux %}<tr><td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>
-     <td><a class="lien" href="{{ url_for('article', ref=t.reference) }}" title="Modifier la fiche">{{ t.reference }}</a>{% if noms.get(t.reference) %}<br><span class="nom">{{ noms[t.reference] }}</span>{% endif %}</td><td>{{ t.categorie }}</td><td class="n">{{ t.gros }}</td><td class="n">{{ t.cartons }}</td><td class="n">{{ t.vrac }}</td><td class="n"><b>{{ t.total }}</b></td><td class="n">{% if t.prix %}{{ euros(t.prix) }}{% endif %}</td><td class="n">{% if t.prix %}{{ euros(t.valeur) }}{% endif %}</td></tr>
-   {% else %}<tr><td colspan="9">Aucune saisie pour l'instant</td></tr>{% endfor %}
-   </table></div>
-  <div><h3>Dernières saisies</h3>
-   <table><tr><th>Heure</th><th>Référence</th><th>Emplacement</th><th>Qté</th><th>Téléphone</th><th></th></tr>
-   {% for s in dernieres %}<tr><td>{{ s.date[11:] }}</td><td>{{ s.reference }}</td><td>{{ s.emplacement }}</td><td class="n">{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% if s.sous_pieces is not none %} + {{ s.sous_pieces }} s-p{% endif %}{% endif %}</td><td>{{ s.appareil }}</td>
-     <td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td></tr>
-   {% endfor %}
-   </table></div>
+  {% if par_cat|length > 1 or cat is none %}<section class="bloc"><div class="bloc-titre"><h3>Par catégorie</h3><span class="compte">{{ par_cat|length }}</span></div>
+  <div class="defile"><table>
+  <tr><th>Catégorie</th><th class="n">Références</th><th class="n">Pièces</th><th class="n">Valeur</th><th>Part de la valeur</th><th class="n">Sans prix</th></tr>
+  {% for c in par_cat %}<tr><td><a class="puce cat" href="?categorie={{ c.categorie|urlencode }}">{{ c.categorie or "(sans catégorie)" }}</a></td>
+   <td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n"><b>{{ euros(c.valeur) }}</b></td>
+   <td>{% set pct = ((c.valeur or 0) / stats.valeur * 100) if stats.valeur else 0 %}<div class="part"><span style="width:{{ '%.0f'|format(pct) }}%"></span></div>
+    <span class="nom">{{ '%.0f'|format(pct) }} %</span></td>
+   <td class="n {{ '' if c.sans_prix else 'vide' }}">{{ c.sans_prix or "—" }}</td></tr>
+  {% else %}<tr><td colspan="6" class="rien">Aucune saisie pour l'instant</td></tr>{% endfor %}
+  </table></div></section>{% endif %}
+  <section class="bloc"><div class="bloc-titre"><h3>Dernières saisies</h3><span class="compte">{{ dernieres|length }}</span></div>
+   <div class="defile"><table>
+   <tr><th>Heure</th><th>Article</th><th>Emplacement</th><th class="n">Quantité</th><th>Téléphone</th>{% if avec_photo %}<th></th>{% endif %}</tr>
+   {% for s in dernieres %}<tr><td class="nom">{{ s.date[11:16] }}</td><td class="code">{{ s.reference }}</td>
+    <td>{% if s.emplacement %}<span class="puce">📍 {{ s.emplacement }}</span>{% else %}<span class="vide">—</span>{% endif %}</td>
+    <td class="n qte">{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% if s.sous_pieces is not none %} + {{ s.sous_pieces }} s-p{% endif %}{% endif %}</td>
+    <td class="nom">{{ s.appareil }}</td>
+    {% if avec_photo %}<td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td>{% endif %}</tr>
+   {% else %}<tr><td colspan="6" class="rien">En attente des premières saisies…</td></tr>{% endfor %}
+   </table></div></section>
  </div>
- {% if anciens %}<h3>Inventaires précédents</h3>
- <table><tr><th>Nom</th><th>Début</th><th>Saisies</th><th>Exports</th></tr>
- {% for a in anciens %}<tr><td>{{ a.nom }}</td><td>{{ a.debut }}</td><td class="n">{{ a.nb }}</td>
-  <td><a href="{{ url_for('export', inv_id=a.id, genre='totaux') }}">totaux</a> ·
-      <a href="{{ url_for('export', inv_id=a.id, genre='detail') }}">détail</a> ·
-      <a href="{{ url_for('export_photos', inv_id=a.id) }}">photos</a></td></tr>{% endfor %}
- </table>{% endif %}
+  <section class="bloc"><div class="bloc-titre"><h3>Totaux par référence</h3><span class="compte">{{ totaux|length }}</span></div>
+   <div class="defile"><table>
+   <tr>{% if photo_ref %}<th>Photo</th>{% endif %}<th>Article</th><th>Catégorie</th><th class="n">Gros ctn</th><th class="n">Cartons</th>
+    <th class="n">Vrac</th><th class="n">Total pcs</th><th class="n">Prix</th><th class="n">Valeur</th></tr>
+   {% for t in totaux %}<tr>
+    {% if photo_ref %}<td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>{% endif %}
+    <td class="ref"><a class="lien ref-code" href="{{ url_for('article', ref=t.reference) }}" title="Modifier la fiche">{{ t.reference }}</a>
+     {% if noms.get(t.reference) %}<div class="nom">{{ noms[t.reference] }}</div>{% endif %}</td>
+    <td>{% if t.categorie %}<span class="puce">{{ t.categorie }}</span>{% endif %}</td>
+    <td class="n {{ '' if t.gros else 'vide' }}">{{ t.gros or "—" }}</td>
+    <td class="n {{ '' if t.cartons else 'vide' }}">{{ t.cartons or "—" }}</td>
+    <td class="n {{ '' if t.vrac else 'vide' }}">{{ t.vrac or "—" }}</td>
+    <td class="n"><b>{{ t.total }}</b></td>
+    <td class="n {{ '' if t.prix else 'vide' }}">{{ euros(t.prix) if t.prix else "—" }}</td>
+    <td class="n">{% if t.prix %}<b>{{ euros(t.valeur) }}</b>{% else %}<span class="vide">—</span>{% endif %}</td></tr>
+   {% else %}<tr><td colspan="9" class="rien">Aucune saisie pour l'instant</td></tr>{% endfor %}
+   </table></div></section>
+ {% if anciens %}
+ <section class="bloc"><div class="bloc-titre"><h3>Inventaires précédents</h3><span class="compte">{{ anciens|length }}</span></div>
+  <div class="defile"><table>
+  <tr><th>Nom</th><th>Début</th><th class="n">Saisies</th><th>Exports</th></tr>
+  {% for a in anciens %}<tr><td><b>{{ a.nom }}</b></td><td class="nom">{{ a.debut }}</td><td class="n">{{ a.nb }}</td>
+   <td><a class="petit" style="text-decoration:none" href="{{ url_for('export', inv_id=a.id, genre='totaux') }}">⬇ Totaux</a>
+       <a class="petit" style="text-decoration:none" href="{{ url_for('export', inv_id=a.id, genre='detail') }}">⬇ Détail</a>
+       <a class="petit" style="text-decoration:none" href="{{ url_for('export_photos', inv_id=a.id) }}">⬇ Photos</a></td></tr>{% endfor %}
+  </table></div></section>{% endif %}
 </main></body></html>"""
 
 
@@ -680,25 +770,29 @@ def entete(titre, actif):
 
 PAGE_ARTICLES = """
  {% if message %}<div class="ok">{{ message }}</div>{% endif %}
- <form class="filtre" method="get">
-  <input name="q" value="{{ q }}" placeholder="Rechercher (référence, nom)" style="font-size:15px;padding:5px;width:240px">
-  Catégorie : <select name="categorie" onchange="this.form.submit()">
-   <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
-   {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
-  </select> <button>OK</button></form>
- <div class="boutons"><a href="{{ url_for('article', ref='') }}">+ Nouvel article</a>
-  <form id="selection" method="post" action="/articles/supprimer" style="display:inline"
-        onsubmit="var n=document.querySelectorAll('input[name=refs]:checked').length;
-                  if(!n){alert('Cochez d\\'abord les articles à supprimer.');return false;}
-                  return confirm('Supprimer définitivement '+n+' article(s) ?');">
-   <button class="petit rouge" style="padding:8px 12px">🗑 Supprimer les articles cochés</button></form></div>
+ <div class="outils">
+  <form class="filtre" method="get">
+   <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Rechercher (référence, nom)">
+   Catégorie <select name="categorie" onchange="this.form.submit()">
+    <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
+    {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
+   </select> <button class="petit">Filtrer</button></form>
+  <span class="espace"></span>
+  <div class="boutons"><a href="{{ url_for('article', ref='') }}">＋ Nouvel article</a>
+   <form id="selection" method="post" action="/articles/supprimer" style="display:inline"
+         onsubmit="var n=document.querySelectorAll('input[name=refs]:checked').length;
+                   if(!n){alert('Cochez d\\'abord les articles à supprimer.');return false;}
+                   return confirm('Supprimer définitivement '+n+' article(s) ?');">
+    <button class="danger">🗑 Supprimer les articles cochés</button></form></div>
+ </div>
  <table><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
   <th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
  {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
-  <td><a class="lien" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
-  <td>{{ a.nom }}</td><td>{{ a.categorie }}</td><td class="n">{% if a.prix %}{{ euros(a.prix) }}{% endif %}</td>
+  <td><a class="lien ref-code" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
+  <td>{{ a.nom }}</td><td>{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</td>
+  <td class="n">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</td>
   <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
   <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
  {% else %}<tr><td colspan="8">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}

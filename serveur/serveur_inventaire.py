@@ -1266,11 +1266,11 @@ PAGE_ARTICLE = """
    data-msg="Supprimer définitivement l'article {{ a.reference }} ?{% if saisies %}&#10;Ses {{ saisies|length }} saisie(s) de l'inventaire en cours sont gardées.{% endif %}">
   <button class="petit rouge" style="padding:9px 14px">🗑 Supprimer cet article</button></form>{% endif %}
  {% if a.reference %}<h3>Stock actuel</h3>
- <table><tr><th>Emplacement</th><th class="n">Compté</th><th class="n">Ventes</th><th class="n">Transferts</th><th class="n">Stock</th><th></th></tr>
+ <table><tr><th>Emplacement</th><th class="n">Compté ici</th><th class="n">Ventes</th><th class="n">Reçu / envoyé</th><th class="n">Stock</th><th></th></tr>
  {% for s in stock_art %}<tr><td>{{ s.emplacement or "(sans emplacement)" }}{% if s.emplacement == magasin and magasin %} <span class="puce">magasin</span>{% endif %}
    {% if s.depuis %}<div class="nom">recompté le {{ s.depuis[8:10] }}/{{ s.depuis[5:7] }} {{ s.depuis[11:16] }}</div>{% endif %}</td>
   <td class="n">{{ s.compte }}</td><td class="n">{{ s.vendu if s.vendu else "—" }}</td>
-  <td class="n">{{ '%+d'|format(s.transf) if s.transf else "—" }}</td>
+  <td class="n">{% if s.recu %}+{{ s.recu }}{% endif %}{% if s.recu and s.envoye %} / {% endif %}{% if s.envoye %}−{{ s.envoye }}{% endif %}{% if not s.recu and not s.envoye %}—{% endif %}</td>
   <td class="n"><b style="color:{{ 'var(--rouge)' if s.stock < 0 else 'inherit' }}">{{ s.stock }}</b></td>
   <td>{% if s.emplacement in a_recompter %}<span class="puce" style="color:var(--rouge)">⚠ recomptage demandé</span>
    {% else %}<form method="post" action="/recomptage" style="display:inline">
@@ -2717,21 +2717,20 @@ PAGE_STOCK = """
    <b>{{ recomptages|length }} / {{ bas|length }}</b><span class="lib">à recompter / stock bas</span></div>{% endif %}
  </div>
  <section class="bloc"><div class="bloc-titre"><h3>Stock actuel</h3><span class="compte">{{ lignes|length }}</span>
-  <span class="nom" style="margin-left:auto">Par article : Compté − Vendu ± Transferts = Stock. Le détail montre le calcul de chaque emplacement
-   (un recomptage remplace ce qui précède à cet emplacement).</span></div>
+  <span class="nom" style="margin-left:auto">Stock = total des emplacements. Sous chaque emplacement : son calcul
+   (comptage, ventes, pièces reçues ou envoyées ; un nouveau comptage remplace ce qui précède à cet endroit).</span></div>
   <div class="defile"><table>
   <tr><th>Article</th><th>Catégorie</th><th>{{ 'Emplacement' if empl is not none else 'Détail par emplacement' }}</th>
-   <th class="n">Compté</th><th class="n">Vendu</th><th class="n">Transferts</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
+   <th class="n">Vendu</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
   {% for l in lignes %}<tr>
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
    <td>{% for e, q, v in l.detail %}<div class="empl-ligne"><span class="puce" style="{{ 'color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : <b>{{ q }}</b></span>
      {% if v.vendu or v.recu or v.envoye or v.depuis %}<span class="calcul">{% if v.depuis %}↻ recompté le {{ v.depuis[8:10] }}/{{ v.depuis[5:7] }} {{ v.depuis[11:16] }} : {% endif %}compté {{ v.compte }}{% if v.vendu %} − vendu {{ -v.vendu }}{% endif %}{% if v.recu %} + reçu {{ v.recu }}{% endif %}{% if v.envoye %} − envoyé {{ v.envoye }}{% endif %}</span>{% endif %}</div>{% endfor %}</td>
-   <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
-   <td class="n {{ '' if l.transf else 'vide' }}">{{ '%+d'|format(l.transf) if l.transf else "—" }}</td>
+   <td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
    <td class="n">{{ euros(l.valeur) if l.prix else "—" }}</td></tr>
-  {% else %}<tr><td colspan="8" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="6" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
   </table></div></section>
  <section class="bloc"><div class="bloc-titre"><h3>Derniers mouvements</h3><span class="compte">{{ mouvements|length }}</span></div>
   <div class="defile"><table>

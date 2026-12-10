@@ -1666,7 +1666,12 @@ $('bascule-pave').addEventListener('click', () => {
   $('pave').classList.toggle('cache');
   try { localStorage.setItem('pave', $('pave').classList.contains('cache') ? 'cache' : 'visible'); } catch (e) {}
 });
-$('vider').addEventListener('click', () => { if (panier.length && confirm('Annuler le ticket en cours ?')) { panier = []; dessinerTicket(); } });
+function viderRecherche() {
+  $('scan').value = ''; $('message').textContent = ''; dessinerGrille();
+}
+$('vider').addEventListener('click', () => {
+  if (panier.length && confirm('Annuler le ticket en cours ?')) { panier = []; dessinerTicket(); viderRecherche(); }
+});
 
 function majRendu() {
   const r = lirePrix($('recu').value);
@@ -1705,10 +1710,11 @@ $('valider').addEventListener('click', async () => {
     $('imprimer').href = '/caisse/ticket/' + d.id + '?imprimer=1';
     $('etape-paiement').style.display = 'none'; $('etape-fin').style.display = '';
     panier = []; dessinerTicket();
+    viderRecherche();                                   // vente faite : zone de recherche remise à blanc
   } catch (err) { alert('Vente non enregistrée : ' + err.message); }
   $('valider').disabled = false;
 });
-$('nouvelle').addEventListener('click', () => { $('voile').classList.remove('ouvert'); $('scan').focus(); });
+$('nouvelle').addEventListener('click', () => { $('voile').classList.remove('ouvert'); viderRecherche(); $('scan').focus(); });
 dessinerCats(); dessinerGrille(); dessinerTicket();
 </script>
 </main></body></html>"""

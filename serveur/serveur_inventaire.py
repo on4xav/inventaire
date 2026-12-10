@@ -1072,7 +1072,19 @@ def entete(titre, actif):
 
 
 PAGE_ARTICLES = """
+ <style>
+  /* En-tête, barre d'outils et titres des colonnes restent visibles pendant le défilement */
+  @media (min-height:560px) {
+   header{position:sticky;top:0;z-index:20}
+   .colle{position:sticky;top:var(--h-entete,0px);z-index:15;background:var(--fond);margin:-12px 0 0;padding:12px 0}
+   .colle .outils{margin-bottom:0}
+   table.fixe{overflow:visible}
+   table.fixe th{position:sticky;top:calc(var(--h-entete,0px) + var(--h-outils,0px));z-index:10;
+     box-shadow:0 1px 0 var(--bord)}
+  }
+ </style>
  {% if message %}<div class="ok">{{ message }}</div>{% endif %}
+ <div class="colle">
  <div class="outils">
   <form class="filtre" method="get">
    <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Rechercher (référence, nom)">
@@ -1088,7 +1100,16 @@ PAGE_ARTICLES = """
                    return confirm('Supprimer définitivement '+n+' article(s) ?');">
     <button class="danger">🗑 Supprimer les articles cochés</button></form></div>
  </div>
- <table><tr><th><input type="checkbox" title="Tout cocher"
+ </div>
+ <script>
+ (function () {   // hauteurs réelles (le menu peut passer sur deux lignes, le logo varie)
+   const h = document.querySelector('header'), o = document.querySelector('.colle'), r = document.documentElement.style;
+   const maj = () => { r.setProperty('--h-entete', h.offsetHeight + 'px'); r.setProperty('--h-outils', o.offsetHeight + 'px'); };
+   maj(); if (window.ResizeObserver) { const ro = new ResizeObserver(maj); ro.observe(h); ro.observe(o); }
+   window.addEventListener('load', maj);
+ })();
+ </script>
+ <table class="fixe"><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
   <th>Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>

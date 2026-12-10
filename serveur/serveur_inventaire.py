@@ -264,6 +264,19 @@ def initialiser():
             total         REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_ventes_date ON ventes(date);
+        CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL DEFAULT '');
+        -- Mouvements de stock (en pièces) depuis le comptage de l'inventaire : ventes (-), annulations (+)
+        CREATE TABLE IF NOT EXISTS mouvements (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            date        TEXT NOT NULL,
+            inventaire  INTEGER NOT NULL,
+            reference   TEXT NOT NULL,
+            emplacement TEXT NOT NULL DEFAULT '',
+            quantite    INTEGER NOT NULL,
+            type        TEXT NOT NULL,          -- vente, annulation
+            vente       INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_mouv_inv ON mouvements(inventaire, reference);
         """
     )
     if nouvelle_table:
@@ -293,6 +306,31 @@ def cle_naturelle(s):
     return [(0, int(m), "") if m.isdigit() else (1, 0, m) for m in re.findall(r"\d+|\D+", s.lower())]
 
 
+def reglage(cle, defaut=""):
+    r = db().execute("SELECT valeur FROM reglages WHERE cle = ?", (cle,)).fetchone()
+    return r[0] if r else defaut
+
+
+def ecrire_reglage(cle, valeur):
+    db().execute("INSERT INTO reglages (cle, valeur) VALUES (?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+                 (cle, valeur))
+    db().commit()
+
+
+def stock_actuel(inv_id):
+    """{(référence, emplacement): {"compte": pièces comptées, "mouv": ventes/annulations, "stock": total}}"""
+    res = {}
+    for r in db().execute(f"SELECT reference, emplacement, SUM({PIECES_LIGNE}) FROM saisies WHERE inventaire = ? "
+                          "GROUP BY reference, emplacement", (inv_id,)):
+        res[(r[0], r[1])] = {"compte": r[2] or 0, "mouv": 0}
+    for r in db().execute("SELECT reference, emplacement, SUM(quantite) FROM mouvements WHERE inventaire = ? "
+                          "GROUP BY reference, emplacement", (inv_id,)):
+        res.setdefault((r[0], r[1]), {"compte": 0, "mouv": 0})["mouv"] = r[2] or 0
+    for v in res.values():
+        v["stock"] = v["compte"] + v["mouv"]
+    return res
+
+
 def liste_emplacements():
     return sorted((r[0] for r in db().execute("SELECT nom FROM emplacements")), key=cle_naturelle)
 
@@ -304,7 +342,8 @@ def liste_categories():
 def menu(actif):
     """Barre de boutons commune à toutes les pages."""
     entrees = [("demarrage", "/", "🏠", "Accueil"), ("caisse", "/caisse", "🛒", "Caisse"),
-               ("accueil", "/inventaire", "📦", "Inventaire"), ("articles", "/articles", "🏷️", "Articles"),
+               ("accueil", "/inventaire", "📦", "Inventaire"), ("stock", "/stock", "📊", "Stock"),
+               ("articles", "/articles", "🏷️", "Articles"),
                ("categories", "/categories", "🗂️", "Catégories"),
                ("emplacements", "/emplacements", "📍", "Emplacements"), ("maj", "/maj", "🔄", "Mise à jour"),
                ("maintenance", "/maintenance", "🛠️", "Maintenance")]
@@ -509,13 +548,13 @@ PAGE = """<!doctype html>
  header small{opacity:.8;font-size:13px}
  img.logo{float:right;max-height:70px;max-width:230px;margin:0 0 8px 18px;background:#fff;border-radius:12px;
    padding:6px 10px;box-shadow:0 2px 8px #0003}
- .menu{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
- .menu a{position:relative;display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:999px;
+ .menu{display:flex;gap:6px;flex-wrap:wrap;margin-top:14px}
+ .menu a{position:relative;display:inline-flex;align-items:center;gap:6px;padding:8px 13px;border-radius:999px;
    background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);color:#fff;text-decoration:none;
-   font-weight:600;font-size:15px;transition:background .15s,transform .15s}
+   font-weight:600;font-size:14.5px;transition:background .15s,transform .15s}
  .menu a:hover{background:rgba(255,255,255,.24);transform:translateY(-1px)}
  .menu a.actif{background:#fff;color:var(--bleu);border-color:#fff;box-shadow:0 3px 10px #0f172a33}
- .menu .icone{font-size:17px;line-height:1}
+ .menu .icone{font-size:16px;line-height:1}
  .menu .pastille{position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;
    background:#FF9800;border:2px solid var(--bleu)}
  .bandeau{background:#FFF4D6;border-bottom:1px solid #EBCB75;padding:11px max(18px,calc((100% - 1400px)/2));font-size:15px}
@@ -998,6 +1037,11 @@ PAGE_ARTICLE = """
    onsubmit="return confirm(this.dataset.msg);" style="margin-top:18px"
    data-msg="Supprimer définitivement l'article {{ a.reference }} ?{% if saisies %}&#10;Ses {{ saisies|length }} saisie(s) de l'inventaire en cours sont gardées.{% endif %}">
   <button class="petit rouge" style="padding:9px 14px">🗑 Supprimer cet article</button></form>{% endif %}
+ {% if stock_art %}<h3>Stock actuel</h3>
+ <table><tr><th>Emplacement</th><th class="n">Compté</th><th class="n">Ventes</th><th class="n">Stock</th></tr>
+ {% for s in stock_art %}<tr><td>{{ s.emplacement or "(sans emplacement)" }}</td><td class="n">{{ s.compte }}</td>
+  <td class="n">{{ s.mouv if s.mouv else "—" }}</td><td class="n"><b>{{ s.stock }}</b></td></tr>{% endfor %}
+ </table>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
  {% for s in saisies %}<tr><td>{{ s.date }}</td><td>{{ s.emplacement }}</td>
@@ -1140,6 +1184,8 @@ def article(ref):
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
         svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
         message=request.args.get("ok"),
+        stock_art=sorted(({"emplacement": e, **v} for (r, e), v in stock_actuel(inv["id"]).items() if r == ref),
+                         key=lambda x: cle_naturelle(x["emplacement"])) if a else [],
     )
 
 
@@ -1509,6 +1555,9 @@ PAGE_CAISSE = """
  </section>
  <aside class="pos-ticket">
   <div class="pos-ticket-titre"><h3>🧾 Ticket en cours</h3><a class="lien" href="/caisse/ventes">Ventes du jour</a></div>
+  {% if emplacement %}<div class="nom">📍 Stock déduit de : <b>{{ emplacement }}</b></div>
+  {% else %}<div class="pos-message mauvais" style="font-size:13px">⚠ Emplacement de la caisse non défini :
+   les ventes ne sont rattachées à aucun emplacement. <a href="/maintenance">Le définir</a></div>{% endif %}
   <div id="lignes" class="pos-lignes"></div>
   <div class="pos-total"><span>Total</span><b id="total">0,00 €</b></div>
   <div class="pos-actions">
@@ -1579,6 +1628,7 @@ function dessinerGrille() {
        ${a.photo ? `<img src="${a.photo}" loading="lazy">` : `<span class="sans-photo">${icone(a)}</span>`}
        <b>${a.reference}</b><span class="t-nom">${a.nom || ''}</span>
        <span class="t-prix ${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</span>
+       ${a.stock === null || a.stock === undefined ? '' : `<span class="t-stock ${a.stock <= 0 ? 'vide' : ''}">stock : ${a.stock}</span>`}
      </button>`).join('') || '<p class="rien">Aucun article</p>';
 }
 
@@ -1709,6 +1759,8 @@ $('valider').addEventListener('click', async () => {
     $('fin-rendu').textContent = d.rendu ? 'À rendre : ' + euro.format(d.rendu) : '';
     $('imprimer').href = '/caisse/ticket/' + d.id + '?imprimer=1';
     $('etape-paiement').style.display = 'none'; $('etape-fin').style.display = '';
+    panier.forEach(l => { const a = ARTICLES.find(x => x.reference === l.reference);   // stock affiché sur les tuiles
+      if (a) a.stock = (a.stock === null || a.stock === undefined ? 0 : a.stock) - l.quantite; });
     panier = []; dessinerTicket();
     viderRecherche();                                   // vente faite : zone de recherche remise à blanc
   } catch (err) { alert('Vente non enregistrée : ' + err.message); }
@@ -1754,6 +1806,8 @@ STYLE_CAISSE = """<style>
  .sans-photo{display:flex;align-items:center;justify-content:center;background:var(--bleu-c);font-size:38px}
  .tuile b{font-size:14px} .t-nom{font-size:12.5px;color:var(--gris);line-height:1.25;max-height:2.5em;overflow:hidden}
  .t-prix{margin-top:auto;font-weight:700;color:var(--vert);font-size:15px} .t-prix.inconnu{color:var(--orange)}
+ .t-stock{font-size:12px;color:var(--gris);background:#eef2f7;border-radius:999px;padding:1px 8px}
+ .t-stock.vide{color:#fff;background:var(--rouge)}
  .pos-ticket{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px;position:sticky;top:14px;
    display:flex;flex-direction:column;max-height:calc(100vh - 170px)}
  .pos-ticket-titre{display:flex;justify-content:space-between;align-items:center}
@@ -1786,13 +1840,16 @@ STYLE_CAISSE = """<style>
 
 @app.get("/caisse")
 def caisse():
+    emplacement = reglage("emplacement_caisse")
+    stock = {ref: v["stock"] for (ref, empl), v in stock_actuel(inventaire_actif()["id"]).items() if empl == emplacement}
     articles = []
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         articles.append({"reference": a["reference"], "nom": a["nom"], "categorie": a["categorie"],
                          "prix_vente": a["prix_vente"] or 0, "code_barre": a["code_barre"],
-                         "photo": url_photo_article(a["photo"]) if a["photo"] else None})
+                         "photo": url_photo_article(a["photo"]) if a["photo"] else None,
+                         "stock": stock.get(a["reference"])})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
-    return render_template_string(html, articles=articles)
+    return render_template_string(html, articles=articles, emplacement=emplacement)
 
 
 @app.post("/caisse/vente")
@@ -1822,6 +1879,10 @@ def caisse_vente():
     vid = cur.lastrowid
     db().executemany("INSERT INTO ventes_lignes (vente, reference, nom, quantite, prix_unitaire, total) "
                      "VALUES (?, ?, ?, ?, ?, ?)", [(vid,) + l for l in lignes])
+    # Stock : les pièces vendues sortent de l'emplacement de la caisse
+    inv, empl, maintenant = inventaire_actif()["id"], reglage("emplacement_caisse"), datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    db().executemany("INSERT INTO mouvements (date, inventaire, reference, emplacement, quantite, type, vente) "
+                     "VALUES (?, ?, ?, ?, ?, 'vente', ?)", [(maintenant, inv, l[0], empl, -l[2], vid) for l in lignes])
     db().commit()
     return jsonify(ok=True, id=vid, total=total, rendu=rendu)
 
@@ -1929,8 +1990,15 @@ def caisse_ventes():
 
 @app.post("/caisse/vente/<int:vid>/annuler")
 def caisse_annuler(vid):
-    v = db().execute("SELECT date FROM ventes WHERE id = ?", (vid,)).fetchone()
-    db().execute("UPDATE ventes SET statut = 'annulee' WHERE id = ?", (vid,))
+    v = db().execute("SELECT date, statut FROM ventes WHERE id = ?", (vid,)).fetchone()
+    if v and v["statut"] != "annulee":
+        db().execute("UPDATE ventes SET statut = 'annulee' WHERE id = ?", (vid,))
+        # Stock : on remet les pièces là où la vente les avait retirées
+        maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        for m in db().execute("SELECT inventaire, reference, emplacement, quantite FROM mouvements "
+                              "WHERE vente = ? AND type = 'vente'", (vid,)).fetchall():
+            db().execute("INSERT INTO mouvements (date, inventaire, reference, emplacement, quantite, type, vente) "
+                         "VALUES (?, ?, ?, ?, ?, 'annulation', ?)", (maintenant, m[0], m[1], m[2], -m[3], vid))
     db().commit()
     return redirect(url_for("caisse_ventes", jour=v["date"][:10] if v else None, ok=f"Vente n° {vid} annulée"))
 
@@ -1948,6 +2016,114 @@ def caisse_ventes_csv():
         w.writerow([r[0], r[1], r[2], MODES.get(r[3], r[3]), r[4], r[5], r[6], nombre_csv(r[7]), nombre_csv(r[8])])
     return Response("﻿" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="ventes_{jour}.csv"'})
+
+
+# ---------------------------------------------------------------- stock actuel
+
+PAGE_STOCK = """
+ <div class="outils">
+  <form class="filtre" method="get">
+   <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Article (référence, nom)">
+   Emplacement <select name="emplacement" onchange="this.form.submit()">
+    <option value="*" {% if empl is none %}selected{% endif %}>Tous</option>
+    {% for e in emplacements %}<option value="{{ e }}" {% if empl == e %}selected{% endif %}>{{ e or "(sans emplacement)" }}</option>{% endfor %}
+   </select>
+   Catégorie <select name="categorie" onchange="this.form.submit()">
+    <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
+    {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+   </select> <button class="petit">Filtrer</button></form>
+  <span class="espace"></span>
+  <div class="boutons"><a class="secondaire" href="/stock.csv?{{ request.query_string.decode() }}">⬇ Export CSV</a></div>
+ </div>
+ <div class="chiffres">
+  <div class="carte"><span class="ic">🏷️</span><b>{{ lignes|length }}</b><span class="lib">articles</span></div>
+  <div class="carte pieces"><span class="ic">📦</span><b>{{ t.stock }}</b><span class="lib">pièces en stock</span></div>
+  <div class="carte valeur"><span class="ic">💶</span><b>{{ euros(t.valeur) }}</b><span class="lib">valeur (prix d'achat)</span></div>
+  <div class="carte app"><span class="ic">🛒</span><b>{{ -t.mouv }}</b><span class="lib">pièces vendues</span></div>
+ </div>
+ <section class="bloc"><div class="bloc-titre"><h3>Stock actuel</h3><span class="compte">{{ lignes|length }}</span>
+  <span class="nom" style="margin-left:auto">Compté dans « {{ inv.nom }} » − ventes depuis</span></div>
+  <div class="defile"><table>
+  <tr><th>Article</th><th>Catégorie</th><th>{{ 'Emplacement' if empl is not none else 'Détail par emplacement' }}</th>
+   <th class="n">Compté</th><th class="n">Vendu</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
+  {% for l in lignes %}<tr>
+   <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
+   <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
+   <td>{% for e, q in l.detail %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% endfor %}</td>
+   <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.mouv else 'vide' }}">{{ -l.mouv if l.mouv else "—" }}</td>
+   <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
+   <td class="n">{{ euros(l.valeur) if l.prix else "—" }}</td></tr>
+  {% else %}<tr><td colspan="7" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
+  </table></div></section>
+ <section class="bloc"><div class="bloc-titre"><h3>Derniers mouvements</h3><span class="compte">{{ mouvements|length }}</span></div>
+  <div class="defile"><table>
+  <tr><th>Date</th><th>Article</th><th>Emplacement</th><th class="n">Quantité</th><th>Type</th></tr>
+  {% for m in mouvements %}<tr><td class="nom">{{ m.date[8:10] }}/{{ m.date[5:7] }} {{ m.date[11:16] }}</td><td class="code">{{ m.reference }}</td>
+   <td>{{ m.emplacement or "—" }}</td><td class="n"><b>{{ '%+d'|format(m.quantite) }}</b></td>
+   <td>{% if m.type == 'vente' %}<a class="lien" href="/caisse/ticket/{{ m.vente }}" target="_blank">vente n° {{ m.vente }}</a>
+    {% else %}annulation vente n° {{ m.vente }}{% endif %}</td></tr>
+  {% else %}<tr><td colspan="5" class="rien">Aucun mouvement depuis le début de l'inventaire</td></tr>{% endfor %}
+  </table></div></section>
+</main></body></html>"""
+
+
+def lignes_stock():
+    inv = inventaire_actif()
+    empl = request.args.get("emplacement")
+    empl = None if empl is None or empl == "*" else empl
+    cat = filtre_categorie()
+    q = (request.args.get("q") or "").strip().lower()
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, categorie, prix FROM articles")}
+    groupes = {}
+    for (ref, e), v in stock_actuel(inv["id"]).items():
+        if empl is not None and e != empl:
+            continue
+        f = fiches.get(ref)
+        nom, categorie, prix = (f["nom"], f["categorie"], f["prix"]) if f else ("", "", 0)
+        if cat is not None and categorie != cat:
+            continue
+        if q and q not in ref.lower() and q not in (nom or "").lower():
+            continue
+        g = groupes.setdefault(ref, {"reference": ref, "nom": nom, "categorie": categorie, "prix": prix or 0,
+                                     "compte": 0, "mouv": 0, "stock": 0, "detail": []})
+        for k in ("compte", "mouv", "stock"):
+            g[k] += v[k]
+        g["detail"].append((e, v["stock"]))
+    lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
+    for g in lignes:
+        g["valeur"] = g["stock"] * g["prix"] if g["stock"] > 0 else 0
+        g["detail"].sort(key=lambda x: cle_naturelle(x[0]))
+    return inv, empl, cat, q, lignes
+
+
+@app.get("/stock")
+def stock():
+    inv, empl, cat, q, lignes = lignes_stock()
+    emplacements = sorted({e for (_, e) in stock_actuel(inv["id"])} | set(liste_emplacements()), key=cle_naturelle)
+    mouvements = db().execute("SELECT * FROM mouvements WHERE inventaire = ? ORDER BY id DESC LIMIT 40",
+                              (inv["id"],)).fetchall()
+    t = {"stock": sum(l["stock"] for l in lignes), "valeur": sum(l["valeur"] for l in lignes),
+         "mouv": sum(l["mouv"] for l in lignes)}
+    return render_template_string(
+        entete("Stock", "stock") + PAGE_STOCK, lignes=lignes, empl=empl, cat=cat, q=q, inv=inv, t=t,
+        emplacements=emplacements, categories=liste_categories(), mouvements=mouvements, euros=euros,
+    )
+
+
+@app.get("/stock.csv")
+def stock_csv():
+    inv, empl, cat, q, lignes = lignes_stock()
+    sortie = io.StringIO()
+    w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
+    w.writerow(["reference", "nom", "categorie", "emplacement", "compte", "vendu", "stock", "prix_achat", "valeur"])
+    for l in lignes:
+        for e, s in l["detail"]:
+            w.writerow([l["reference"], l["nom"], l["categorie"], e, "", "", s, nombre_csv(l["prix"]) if l["prix"] else "",
+                        nombre_csv(s * l["prix"]) if l["prix"] and s > 0 else ""])
+        w.writerow([l["reference"], l["nom"], l["categorie"], "TOTAL", l["compte"], -l["mouv"], l["stock"],
+                    nombre_csv(l["prix"]) if l["prix"] else "", nombre_csv(l["valeur"])])
+    return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="stock_{datetime.now():%Y%m%d}.csv"'})
 
 
 # ---------------------------------------------------------------- maintenance
@@ -1987,6 +2163,20 @@ PAGE_MAINTENANCE = """
     {{ nb_emplacements }} emplacement(s) défini(s)</div>
    <a class="gros" style="display:inline-block;text-decoration:none;margin-top:4px" href="/emplacements">⚙ Configurer les emplacements</a>
   </div>
+  <div class="carte-maint">
+   <h3>🛒 Caisse</h3>
+   <p class="nom">Emplacement où se trouve la caisse : chaque vente retire les pièces vendues du stock de cet
+    emplacement (et une vente annulée les remet).</p>
+   <form method="post" action="/maintenance/caisse" class="ligne-cat" style="margin-top:10px">
+    <select name="emplacement" style="min-width:220px">
+     <option value="" {% if not empl_caisse %}selected{% endif %}>(non défini)</option>
+     {% for e in emplacements %}<option value="{{ e }}" {% if e == empl_caisse %}selected{% endif %}>{{ e }}</option>{% endfor %}
+     {% if empl_caisse and empl_caisse not in emplacements %}<option value="{{ empl_caisse }}" selected>{{ empl_caisse }}</option>{% endif %}
+    </select>
+    <button class="petit plein">Enregistrer</button>
+   </form>
+   {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
+  </div>
   <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
  </div>
 </main></body></html>"""
@@ -2000,8 +2190,16 @@ def maintenance():
         logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
         nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
+        emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
+
+
+@app.post("/maintenance/caisse")
+def maintenance_caisse():
+    empl = (request.form.get("emplacement") or "").strip()[:60]
+    ecrire_reglage("emplacement_caisse", empl)
+    return redirect(url_for("maintenance", ok=f"Emplacement de la caisse : {empl or '(non défini)'} ✓"))
 
 
 @app.get("/logo")

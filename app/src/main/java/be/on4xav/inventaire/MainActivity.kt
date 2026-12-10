@@ -445,9 +445,9 @@ class MainActivity : AppCompatActivity() {
     /** Etape ① : ouvre la liste complète des emplacements sous le champ. */
     private fun montrerTousLesEmplacements() {
         if (etape != 1 || page != Page.SCAN || cameraOuverte) return
-        if (b.champ.text.isNullOrEmpty())
-            suggestions.filter.filter("") { n -> if (n > 0 && etape == 1 && page == Page.SCAN) b.champ.showDropDown() }
-        else b.champ.showDropDown()
+        // toujours la liste complète, même si le champ contient déjà un emplacement (taper filtre ensuite)
+        suggestions.remplacer(emplacementsConnus())
+        suggestions.filter.filter("") { n -> if (n > 0 && etape == 1 && page == Page.SCAN) b.champ.showDropDown() }
     }
 
     // ---------- Etapes ----------
@@ -563,23 +563,8 @@ class MainActivity : AppCompatActivity() {
             1 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty() // vide = sans emplacement
                 if (v.isEmpty() && refaireEnCours) { allerEtape(2); return } // rien choisi : on garde l'emplacement
-                val prepares = store.emplacements()
-                val connu = prepares.firstOrNull { it.equals(v, ignoreCase = true) }
-                if (v.isEmpty() || prepares.isEmpty() || connu != null) {
-                    emplCourant = connu ?: v
-                    allerEtape(2)
-                } else {
-                    // Emplacement hors de la liste préparée : faute de frappe ou nouvel emplacement ?
-                    AlertDialog.Builder(this)
-                        .setTitle("« $v » n'est pas dans la liste")
-                        .setMessage("Ajouter cet emplacement à la liste, ou corriger ?")
-                        .setPositiveButton("Ajouter et continuer") { _, _ ->
-                            store.ajouterEmplacements(listOf(v)); emplCourant = v; allerEtape(2)
-                        }
-                        .setNeutralButton("Utiliser sans ajouter") { _, _ -> emplCourant = v; allerEtape(2) }
-                        .setNegativeButton("Corriger") { _, _ -> focusEtape() }
-                        .show()
-                }
+                emplCourant = emplacementConnuOuCree(v)
+                allerEtape(2)
             }
             2 -> {
                 val v = b.champ.text?.toString()?.trim().orEmpty()
@@ -597,12 +582,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Emplacement de la liste (avec son orthographe) ; s'il n'existe pas encore, il est créé (et envoyé au serveur). */
+    private fun emplacementConnuOuCree(v: String): String {
+        if (v.isEmpty()) return v
+        store.emplacements().firstOrNull { it.equals(v, ignoreCase = true) }?.let { return it }
+        store.ajouterEmplacements(listOf(v))
+        Toast.makeText(this, "📍 Nouvel emplacement « $v » créé", Toast.LENGTH_SHORT).show()
+        lancerSynchro()
+        return v
+    }
+
     /** Une valeur vient d'être lue par la caméra (code-barres ou texte). */
     private fun valeurLue(valeur: String, source: String) {
         signaler()
         fermerCamera(redonnerFocus = false)
         when (etape) {
-            1 -> { emplCourant = valeur; allerEtape(2) }
+            1 -> { emplCourant = emplacementConnuOuCree(valeur); allerEtape(2) }
             2 -> { refCourante = articleDepuis(valeur); sourceRef = source; allerEtape(3) }
         }
     }

@@ -229,6 +229,18 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <!-- Recomptage demandé par le serveur (stock négatif…) -->
+            <TextView
+                android:id="@+id/bandeauRecomptage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:background="#FDECEA"
+                android:padding="12dp"
+                android:textColor="#B71C1C"
+                android:textSize="17sp"
+                android:visibility="gone" />
+
             <!-- Etapes 1 et 2 : champ à remplir au clavier, ou 📷 Scanner -->
         <LinearLayout
             android:id="@+id/zoneChamp"
@@ -712,6 +724,19 @@
             android:layout_marginBottom="28dp"
             android:gravity="center"
             android:textSize="16sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilRecomptages"
+            android:layout_width="match_parent"
+            android:layout_height="80dp"
+            android:layout_marginBottom="16dp"
+            android:backgroundTint="#C62828"
+            android:text="⚠   À recompter"
+            android:textColor="#FFFFFF"
+            android:textSize="21sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:cornerRadius="16dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAccueilInventaire"

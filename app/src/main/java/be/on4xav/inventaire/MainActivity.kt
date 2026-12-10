@@ -111,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var refCourante = ""
     private var sourceRef = "manuel"
     private var emplCourant = ""
+    private var recomptageEnCours: Recomptage? = null  // demande de recomptage en train d'être faite
     private var dernierEmplacement = ""
     private var modeTexteArticle = false
     private var modeTexteEmplacement = false
@@ -254,6 +255,7 @@ class MainActivity : AppCompatActivity() {
         b.btnAccueilInventaire.setOnClickListener { afficherPage(Page.SCAN) }
         b.btnAccueilEmplacements.setOnClickListener { afficherPage(Page.EMPLACEMENTS) }
         b.btnAccueilListe.setOnClickListener { afficherPage(Page.LISTE) }
+        b.btnAccueilRecomptages.setOnClickListener { choisirRecomptage() }
 
         // --- page emplacements
         adaptateurEmplacements = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
@@ -452,6 +454,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun allerEtape(n: Int) {
         refaireEnCours = false
+        if (n < 3) recomptageEnCours = null // on quitte le recomptage en changeant d'article / d'emplacement
         if (cameraOuverte) fermerCamera(redonnerFocus = false)
         etape = n
         demandeLecture = false
@@ -507,6 +510,11 @@ class MainActivity : AppCompatActivity() {
         b.btnRetour.visibility = if (n == 1) View.GONE else View.VISIBLE
         b.btnRetour.text = if (n == 2) "‹ Emplacement" else "‹ Article"
         b.btnSuivant.text = if (n == 3) "✔ VALIDER" else "Suivant ›"
+        val rc = recomptageEnCours
+        b.bandeauRecomptage.visibility = if (rc != null && n == 3) View.VISIBLE else View.GONE
+        if (rc != null) b.bandeauRecomptage.text = "⚠ RECOMPTAGE demandé\nComptez TOUT le stock de ${rc.reference} " +
+            "à « ${rc.emplacement.ifEmpty { "sans emplacement" }} ». Ce comptage remplacera l'ancien." +
+            if (rc.motif.isNotEmpty()) "\n(${rc.motif})" else ""
 
         majEtapes()
         majStatut()
@@ -973,9 +981,11 @@ class MainActivity : AppCompatActivity() {
         val nouvelle = Entree(
             InventaireStore.maintenant(), refCourante, q, sourceRef,
             emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp, cartonsParGros = pg,
-            categorie = catArticle, prix = prix
+            categorie = catArticle, prix = prix, recomptage = recomptageEnCours?.id ?: 0
         )
         store.ajouter(nouvelle)
+        val recompte = recomptageEnCours
+        if (recompte != null) store.marquerRecomptageFait(recompte.id)
         store.attacherPhotoEnAttente(nouvelle.id)
         if (emplCourant.isNotEmpty()) {
             dernierEmplacement = emplCourant
@@ -993,6 +1003,36 @@ class MainActivity : AppCompatActivity() {
         rafraichirListe()
         lancerSynchro()
         allerEtape(2)
+        if (recompte != null) { // recomptage fait : retour à l'accueil (liste des autres recomptages)
+            afficherPage(Page.ACCUEIL)
+            if (store.recomptagesAFaire().isNotEmpty()) choisirRecomptage()
+        }
+    }
+
+    // ---------- Recomptages demandés par le serveur ----------
+
+    private fun choisirRecomptage() {
+        val liste = store.recomptagesAFaire()
+        if (liste.isEmpty()) { rafraichirListe(); return }
+        val lignes = liste.map { r ->
+            val nom = store.fiche(r.reference)?.nom?.takeIf { it.isNotEmpty() }?.let { " — $it" } ?: ""
+            "${r.reference}$nom\n📍 ${r.emplacement.ifEmpty { "sans emplacement" }}" +
+                if (r.motif.isNotEmpty()) "\n${r.motif}" else ""
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("⚠ À recompter (${liste.size})")
+            .setItems(lignes) { _, i -> demarrerRecomptage(liste[i]) }
+            .setNegativeButton("Plus tard", null)
+            .show()
+    }
+
+    private fun demarrerRecomptage(r: Recomptage) {
+        emplCourant = r.emplacement
+        refCourante = r.reference
+        sourceRef = "recomptage"
+        afficherPage(Page.SCAN)
+        recomptageEnCours = r
+        allerEtape(3)
     }
 
     // ---------- Page liste ----------
@@ -1187,7 +1227,8 @@ class MainActivity : AppCompatActivity() {
                 "   ${it.libelleQuantite()}" +
                 (if (it.prix > 0) "  = ${euros(it.valeur())}" else "") +
                 "   (${it.date.takeLast(8)})" +
-                (if (store.aPhoto(it.id)) "  📷" else "")
+                (if (store.aPhoto(it.id)) "  📷" else "") +
+                (if (it.recomptage > 0) "  🔢 recomptage" else "")
         })
         adaptateur.notifyDataSetChanged()
         majCategorieBouton()
@@ -1211,6 +1252,9 @@ class MainActivity : AppCompatActivity() {
         b.btnListe.text = "Liste (${affichees.size})"
         b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().size} emplacement(s) préparé(s) · " +
             "${store.fiches().size} article(s) connu(s)"
+        val aRecompter = store.recomptagesAFaire().size
+        b.btnAccueilRecomptages.visibility = if (aRecompter > 0) View.VISIBLE else View.GONE
+        b.btnAccueilRecomptages.text = "⚠   À recompter ($aRecompter)"
         b.accueilVersion.text = "v$version — $ligneSynchro"
     }
 

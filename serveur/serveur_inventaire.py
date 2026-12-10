@@ -29,6 +29,7 @@ import time
 import unicodedata
 import zipfile
 from datetime import datetime
+from urllib.parse import quote
 
 from flask import (Flask, Response, g, jsonify, redirect, render_template_string, request,
                    send_from_directory, url_for)
@@ -277,8 +278,25 @@ def initialiser():
             vente       INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_mouv_inv ON mouvements(inventaire, reference);
+        -- Demandes de recomptage (stock négatif après une vente, ou demandées à la main)
+        CREATE TABLE IF NOT EXISTS recomptages (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            reference   TEXT NOT NULL,
+            emplacement TEXT NOT NULL DEFAULT '',
+            demande     TEXT NOT NULL,
+            motif       TEXT NOT NULL DEFAULT '',
+            statut      TEXT NOT NULL DEFAULT 'ouvert',   -- ouvert, fait, resolu (par transfert), annule
+            fait        TEXT
+        );
         """
     )
+    if "autre" not in [r[1] for r in c.execute("PRAGMA table_info(mouvements)")]:
+        # Transferts : emplacement d'origine / de destination de l'autre côté du mouvement
+        c.execute("ALTER TABLE mouvements ADD COLUMN autre TEXT NOT NULL DEFAULT ''")
+    if "stock_min" not in [r[1] for r in c.execute("PRAGMA table_info(articles)")]:
+        c.execute("ALTER TABLE articles ADD COLUMN stock_min INTEGER NOT NULL DEFAULT 0")
+    if "recomptage" not in [r[1] for r in c.execute("PRAGMA table_info(saisies)")]:
+        c.execute("ALTER TABLE saisies ADD COLUMN recomptage INTEGER NOT NULL DEFAULT 0")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -318,17 +336,77 @@ def ecrire_reglage(cle, valeur):
 
 
 def stock_actuel(inv_id):
-    """{(référence, emplacement): {"compte": pièces comptées, "mouv": ventes/annulations, "stock": total}}"""
+    """{(référence, emplacement): {"compte", "vendu", "transf", "mouv", "stock", "depuis"}} en pièces.
+
+    compte = pièces comptées ; vendu = ventes/annulations (négatif) ; transf = transferts reçus/envoyés ;
+    stock = compte + vendu + transf. Un recomptage remplace tout ce qui précède pour cet article à cet
+    emplacement : on ne garde que les saisies et mouvements datés à partir du recomptage ("depuis")."""
+    depuis = {}
+    for r in db().execute("SELECT reference, emplacement, MIN(date) FROM saisies WHERE inventaire = ? AND recomptage > 0 "
+                          "GROUP BY reference, emplacement, recomptage", (inv_id,)):
+        cle = (r[0], r[1])
+        if r[2] > depuis.get(cle, ""):
+            depuis[cle] = r[2]
+    vide = lambda: {"compte": 0, "vendu": 0, "transf": 0}
     res = {}
-    for r in db().execute(f"SELECT reference, emplacement, SUM({PIECES_LIGNE}) FROM saisies WHERE inventaire = ? "
-                          "GROUP BY reference, emplacement", (inv_id,)):
-        res[(r[0], r[1])] = {"compte": r[2] or 0, "mouv": 0}
-    for r in db().execute("SELECT reference, emplacement, SUM(quantite) FROM mouvements WHERE inventaire = ? "
-                          "GROUP BY reference, emplacement", (inv_id,)):
-        res.setdefault((r[0], r[1]), {"compte": 0, "mouv": 0})["mouv"] = r[2] or 0
-    for v in res.values():
+    for ref, empl, date, pieces in db().execute(
+            f"SELECT reference, emplacement, date, {PIECES_LIGNE} FROM saisies WHERE inventaire = ?", (inv_id,)):
+        if date >= depuis.get((ref, empl), ""):
+            res.setdefault((ref, empl), vide())["compte"] += pieces or 0
+    for ref, empl, date, q, genre in db().execute(
+            "SELECT reference, emplacement, date, quantite, type FROM mouvements WHERE inventaire = ?", (inv_id,)):
+        if date >= depuis.get((ref, empl), ""):
+            res.setdefault((ref, empl), vide())["transf" if genre == "transfert" else "vendu"] += q or 0
+    for cle, v in res.items():
+        v["mouv"] = v["vendu"] + v["transf"]
         v["stock"] = v["compte"] + v["mouv"]
+        v["depuis"] = depuis.get(cle)
     return res
+
+
+def stock_a(inv_id, ref, empl):
+    v = stock_actuel(inv_id).get((ref, empl))
+    return v["stock"] if v else 0
+
+
+def recomptages_ouverts():
+    return db().execute("SELECT * FROM recomptages WHERE statut = 'ouvert' ORDER BY id").fetchall()
+
+
+def demander_recomptage(ref, empl, motif):
+    """Ouvre une demande de recomptage (une seule ouverte à la fois par article et emplacement)."""
+    r = db().execute("SELECT id FROM recomptages WHERE reference = ? AND emplacement = ? AND statut = 'ouvert'",
+                     (ref, empl)).fetchone()
+    if r:
+        return r[0], False
+    cur = db().execute("INSERT INTO recomptages (reference, emplacement, demande, motif) VALUES (?, ?, ?, ?)",
+                       (ref, empl, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), motif[:200]))
+    return cur.lastrowid, True
+
+
+def transferer(ref, source, destination, q):
+    """Déplace q pièces de source vers destination. Renvoie (ok, message)."""
+    if not ref or q <= 0:
+        return False, "Article ou quantité invalide."
+    if source == destination:
+        return False, "L'emplacement d'origine et la destination sont identiques."
+    inv = inventaire_actif()["id"]
+    maintenant = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    db().executemany("INSERT INTO mouvements (date, inventaire, reference, emplacement, quantite, type, autre) "
+                     "VALUES (?, ?, ?, ?, ?, 'transfert', ?)",
+                     [(maintenant, inv, ref, source, -q, destination), (maintenant, inv, ref, destination, q, source)])
+    message = f"{q} pièce(s) de {ref} transférée(s) de « {source or '—'} » vers « {destination or '—'} »."
+    stocks = stock_actuel(inv)
+    s_dest = stocks.get((ref, destination), {}).get("stock", 0)
+    if s_dest >= 0:  # le transfert explique le stock négatif : plus besoin de recompter
+        db().execute("UPDATE recomptages SET statut = 'resolu', fait = ? WHERE reference = ? AND emplacement = ? "
+                     "AND statut = 'ouvert' AND motif LIKE 'Stock négatif%'", (maintenant, ref, destination))
+    s_src = stocks.get((ref, source), {}).get("stock", 0)
+    if s_src < 0:
+        demander_recomptage(ref, source, f"Stock négatif ({s_src}) après un transfert")
+        message += f" ⚠ Le stock de « {source} » devient négatif ({s_src}) : recomptage demandé."
+    db().commit()
+    return True, message
 
 
 def liste_emplacements():
@@ -404,6 +482,7 @@ def recevoir():
             sous_pieces = int(sp) if sp not in (None, "") else None
             categorie = str(s.get("categorie") or "").strip()[:60]
             prix = max(0.0, float(s.get("prix") or 0))
+            recomptage = max(0, int(s.get("recomptage") or 0))
         except (KeyError, ValueError, TypeError):
             continue
         if not ident or not ref:
@@ -411,16 +490,20 @@ def recevoir():
         # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
             "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement, "
-            "unite, par_carton, sous_pieces, cartons_par_gros, categorie, prix) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "unite, par_carton, sous_pieces, cartons_par_gros, categorie, prix, recomptage) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite, "
             "emplacement = excluded.emplacement, unite = excluded.unite, par_carton = excluded.par_carton, "
             "sous_pieces = excluded.sous_pieces, cartons_par_gros = excluded.cartons_par_gros, "
-            "categorie = excluded.categorie, prix = excluded.prix",
+            "categorie = excluded.categorie, prix = excluded.prix, recomptage = excluded.recomptage",
             (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil,
-             str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros, categorie, prix),
+             str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros, categorie, prix,
+             recomptage),
         )
         n += cur.rowcount
+        if recomptage:  # la demande de recomptage est satisfaite
+            db().execute("UPDATE recomptages SET statut = 'fait', fait = ? WHERE id = ? AND statut = 'ouvert'",
+                         (recu, recomptage))
         maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros)
         if categorie:
             db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
@@ -475,6 +558,8 @@ def api_articles():
         "SELECT id, ancien, nouveau FROM emplacements_renommages WHERE id > ? ORDER BY id", (depuis_ren,))]
     return jsonify(version=version, articles=[dict(r) for r in lignes], supprimes=supprimes,
                    categories=liste_categories(),
+                   recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
+                                 "demande": r["demande"], "motif": r["motif"]} for r in recomptages_ouverts()],
                    emplacements=liste_emplacements(), renommages=renommages)
 
 
@@ -494,7 +579,11 @@ def api_emplacements():
 
 @app.delete("/api/saisies/<ident>")
 def supprimer(ident):
+    r = db().execute("SELECT recomptage FROM saisies WHERE id = ?", (ident,)).fetchone()
     cur = db().execute("DELETE FROM saisies WHERE id = ?", (ident,))
+    if r and r[0] and not db().execute("SELECT 1 FROM saisies WHERE recomptage = ?", (r[0],)).fetchone():
+        # le recomptage a été effacé sur le téléphone : la demande redevient ouverte
+        db().execute("UPDATE recomptages SET statut = 'ouvert', fait = NULL WHERE id = ? AND statut = 'fait'", (r[0],))
     db().commit()
     if ID_VALIDE.fullmatch(ident) and os.path.exists(chemin_photo(ident)):
         os.remove(chemin_photo(ident))
@@ -585,6 +674,10 @@ PAGE = """<!doctype html>
  form.nouveau{display:inline}
  /* ---- blocs et tableaux ---- */
  .bloc{background:#fff;border-radius:14px;box-shadow:var(--ombre);margin-bottom:22px;overflow:hidden}
+ .form-transfert{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
+ .form-transfert label{font-weight:700;font-size:13px;color:var(--gris)}
+ .form-transfert select,.form-transfert input{margin-top:4px;min-height:40px}
+ .bloc.alerte-rouge{border-left:6px solid var(--rouge)} .bloc.alerte-orange{border-left:6px solid var(--orange)}
  .bloc-titre{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--bord)}
  .bloc-titre h3{margin:0;font-size:17px}
  .compte{background:var(--bleu-c);color:var(--bleu);font-weight:700;font-size:12.5px;padding:2px 9px;border-radius:999px}
@@ -990,6 +1083,8 @@ PAGE_ARTICLE = """
   <label>Prix de vente (€) — caisse</label><input name="prix_vente" value="{{ prix_vente_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
+  <label>Stock minimum au magasin (pièces) — alerte à la caisse</label>
+  <input name="stock_min" value="{{ a.stock_min or '' }}" inputmode="numeric" placeholder="0 = pas d'alerte">
   <label>Emplacement habituel</label>
   <div class="ligne-cat">
    <select name="emplacement" style="min-width:240px">
@@ -1037,14 +1132,23 @@ PAGE_ARTICLE = """
    onsubmit="return confirm(this.dataset.msg);" style="margin-top:18px"
    data-msg="Supprimer définitivement l'article {{ a.reference }} ?{% if saisies %}&#10;Ses {{ saisies|length }} saisie(s) de l'inventaire en cours sont gardées.{% endif %}">
   <button class="petit rouge" style="padding:9px 14px">🗑 Supprimer cet article</button></form>{% endif %}
- {% if stock_art %}<h3>Stock actuel</h3>
- <table><tr><th>Emplacement</th><th class="n">Compté</th><th class="n">Ventes</th><th class="n">Stock</th></tr>
- {% for s in stock_art %}<tr><td>{{ s.emplacement or "(sans emplacement)" }}</td><td class="n">{{ s.compte }}</td>
-  <td class="n">{{ s.mouv if s.mouv else "—" }}</td><td class="n"><b>{{ s.stock }}</b></td></tr>{% endfor %}
- </table>{% endif %}
+ {% if a.reference %}<h3>Stock actuel</h3>
+ <table><tr><th>Emplacement</th><th class="n">Compté</th><th class="n">Ventes</th><th class="n">Transferts</th><th class="n">Stock</th><th></th></tr>
+ {% for s in stock_art %}<tr><td>{{ s.emplacement or "(sans emplacement)" }}{% if s.emplacement == magasin and magasin %} <span class="puce">magasin</span>{% endif %}
+   {% if s.depuis %}<div class="nom">recompté le {{ s.depuis[8:10] }}/{{ s.depuis[5:7] }} {{ s.depuis[11:16] }}</div>{% endif %}</td>
+  <td class="n">{{ s.compte }}</td><td class="n">{{ s.vendu if s.vendu else "—" }}</td>
+  <td class="n">{{ '%+d'|format(s.transf) if s.transf else "—" }}</td>
+  <td class="n"><b style="color:{{ 'var(--rouge)' if s.stock < 0 else 'inherit' }}">{{ s.stock }}</b></td>
+  <td>{% if s.emplacement in a_recompter %}<span class="puce" style="color:var(--rouge)">⚠ recomptage demandé</span>
+   {% else %}<form method="post" action="/recomptage" style="display:inline">
+    <input type="hidden" name="reference" value="{{ a.reference }}"><input type="hidden" name="emplacement" value="{{ s.emplacement }}">
+    <input type="hidden" name="retour" value="/article/{{ a.reference }}"><button class="petit">🔢 Demander un recomptage</button></form>{% endif %}</td></tr>
+ {% else %}<tr><td colspan="6" class="rien">Pas encore compté ni vendu.</td></tr>{% endfor %}
+ </table>
+ <p class="nom"><a class="lien" href="/stock?transfert={{ a.reference|urlencode }}#transfert">🔁 Transférer vers le magasin</a></p>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
- {% for s in saisies %}<tr><td>{{ s.date }}</td><td>{{ s.emplacement }}</td>
+ {% for s in saisies %}<tr><td>{{ s.date }}{% if s.recomptage %} <span class="puce">🔢 recomptage</span>{% endif %}</td><td>{{ s.emplacement }}</td>
   <td>{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% endif %}</td>
   <td class="n">{{ s.pieces }}</td><td class="n">{% if s.prix %}{{ euros(s.valeur) }}{% endif %}</td><td>{{ s.appareil }}</td></tr>{% endfor %}
  </table>
@@ -1124,7 +1228,8 @@ def article(ref):
             prix_vente = float((f.get("prix_vente") or "0").replace(",", ".").replace(" ", "") or 0)
             par_carton = int(f.get("par_carton") or 0)
             par_gros = int(f.get("cartons_par_gros") or 0)
-            if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0:
+            stock_min = int(f.get("stock_min") or 0)
+            if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0 or stock_min < 0:
                 raise ValueError
         except ValueError:
             erreur = "Prix ou conditionnement invalide (exemple de prix : 2,50)."
@@ -1149,16 +1254,17 @@ def article(ref):
             if categorie:
                 db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
             valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), round(prix_vente, 2), par_carton,
-                       par_gros, (f.get("emplacement") or "").strip()[:60], code, int(time.time() * 1000))
+                       par_gros, (f.get("emplacement") or "").strip()[:60], code, stock_min, int(time.time() * 1000))
             if ref:
                 db().execute(
                     "UPDATE articles SET nom = ?, categorie = ?, prix = ?, prix_vente = ?, par_carton = ?, "
-                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, modifie = ? WHERE reference = ?",
+                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, stock_min = ?, modifie = ? WHERE reference = ?",
                     valeurs + (reference,))
             else:
                 db().execute(
                     "INSERT INTO articles (nom, categorie, prix, prix_vente, par_carton, cartons_par_gros, emplacement, "
-                    "code_barre, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
+                    "code_barre, stock_min, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    valeurs + (reference,))
             # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
             db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
                          (categorie, round(prix, 4), reference, inv["id"]))
@@ -1167,11 +1273,12 @@ def article(ref):
                 return redirect(url_for("article", ref=reference, ok=f"Article {reference} créé ✓"))
             return redirect(url_for("articles", ok=f"Fiche {reference} enregistrée ✓"))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
-                  "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0}
+                  "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0,
+                  "stock_min": 0}
     if erreur:  # on réaffiche ce qui a été tapé
         fiche = dict(fiche)
         fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros",
-                                                "code_barre")})
+                                                "code_barre", "stock_min")})
     prix_txt = f.get("prix") if erreur else (nombre_csv(fiche["prix"]) if fiche["prix"] else "")
     prix_vente_txt = f.get("prix_vente") if erreur else (nombre_csv(fiche["prix_vente"]) if fiche["prix_vente"] else "")
     saisies = db().execute(
@@ -1186,6 +1293,8 @@ def article(ref):
         message=request.args.get("ok"),
         stock_art=sorted(({"emplacement": e, **v} for (r, e), v in stock_actuel(inv["id"]).items() if r == ref),
                          key=lambda x: cle_naturelle(x["emplacement"])) if a else [],
+        magasin=reglage("emplacement_caisse"),
+        a_recompter={r["emplacement"] for r in recomptages_ouverts() if r["reference"] == ref},
     )
 
 
@@ -1539,6 +1648,7 @@ PAGE_CAISSE = """
   <div class="pos-haut">
    <input id="scan" class="recherche" placeholder="🔍 N° d'article, code-barres ou nom… (3*06885 = 3 pièces)" autocomplete="off" autofocus>
    <button class="petit" id="bascule-pave" title="Pavé numérique">🔢</button>
+   <button class="petit" id="ouvrir-transfert" title="Transférer du stock vers le magasin" style="font-size:16px">🔁 Transfert</button>
   </div>
   <div id="pave" class="pave">
    <div class="pave-touches">
@@ -1566,6 +1676,24 @@ PAGE_CAISSE = """
   </div>
  </aside>
 </div>
+<div class="voile" id="voile-transfert">
+ <div class="fenetre">
+  <h3>🔁 Transfert vers le magasin</h3>
+  <label class="lib-champ">Article</label>
+  <div class="pos-haut"><input id="tr-ref" class="recherche" placeholder="N° d'article ou code-barres" autocomplete="off">
+   <button class="petit" id="tr-chercher">Chercher</button></div>
+  <div id="tr-article" class="tr-article"></div>
+  <div id="tr-zone" style="display:none">
+   <label class="lib-champ">Depuis</label>
+   <div class="modes" id="tr-sources"></div>
+   <label class="lib-champ">Nombre de pièces</label>
+   <div class="tr-qte"><button id="tr-moins">−</button><input id="tr-q" type="number" min="1" value="1" inputmode="numeric"><button id="tr-plus">+</button></div>
+   <div class="nom">Vers : <b>{{ emplacement or "(magasin non défini)" }}</b></div>
+  </div>
+  <div id="tr-message" class="pos-message"></div>
+  <div class="pos-actions"><button class="petit" id="tr-fermer">‹ Fermer</button><button class="gros" id="tr-valider" disabled>✔ Transférer</button></div>
+ </div>
+</div>
 <div class="voile" id="voile">
  <div class="fenetre">
   <div id="etape-paiement">
@@ -1585,6 +1713,7 @@ PAGE_CAISSE = """
   </div>
   <div id="etape-fin" style="display:none;text-align:center">
    <div style="font-size:52px">✅</div><h3 id="fin-titre"></h3><p id="fin-rendu" style="font-size:20px"></p>
+   <div id="fin-alertes" class="fin-alertes"></div>
    <div class="pos-actions" style="justify-content:center">
     <a class="petit" id="imprimer" target="_blank" style="text-decoration:none">🖨 Imprimer le ticket</a>
     <button class="gros" id="nouvelle">＋ Nouvelle vente</button></div>
@@ -1619,23 +1748,31 @@ function ajouter(a) {
   dessinerTicket();
 }
 
+const MAGASIN = {{ emplacement|tojson }};
+const stockBas = a => a.stock_min > 0 && (a.stock || 0) <= a.stock_min;
+const enAlerte = a => a.recompter || stockBas(a);
+
 function dessinerGrille() {
   const q = norm($('scan').value);
-  const liste = ARTICLES.filter(a => (categorie === null || a.categorie === categorie) &&
+  const liste = ARTICLES.filter(a => (categorie === null || (categorie === '⚠' ? enAlerte(a) : a.categorie === categorie)) &&
      (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
   $('grille').innerHTML = liste.slice(0, 240).map((a, i) =>
-    `<button class="tuile" data-ref="${encodeURIComponent(a.reference)}">
+    `<button class="tuile ${a.recompter ? 'recompter' : stockBas(a) ? 'bas' : ''}" data-ref="${encodeURIComponent(a.reference)}">
+       ${a.recompter ? '<span class="t-alerte rouge">⚠ à recompter</span>' : stockBas(a) ? '<span class="t-alerte">stock bas</span>' : ''}
        ${a.photo ? `<img src="${a.photo}" loading="lazy">` : `<span class="sans-photo">${icone(a)}</span>`}
        <b>${a.reference}</b><span class="t-nom">${a.nom || ''}</span>
        <span class="t-prix ${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</span>
-       ${a.stock === null || a.stock === undefined ? '' : `<span class="t-stock ${a.stock <= 0 ? 'vide' : ''}">stock : ${a.stock}</span>`}
+       ${a.stock === null || a.stock === undefined ? '' : `<span class="t-stock ${a.stock <= 0 ? 'vide' : ''}">stock : ${a.stock}${a.stock_min ? ' / min ' + a.stock_min : ''}</span>`}
      </button>`).join('') || '<p class="rien">Aucun article</p>';
 }
 
 function dessinerCats() {
   const cats = [...new Set(ARTICLES.map(a => a.categorie).filter(Boolean))].sort();
+  const nb = ARTICLES.filter(enAlerte).length;
+  if (categorie === '⚠' && !nb) categorie = null;
   $('cats').innerHTML = [null, ...cats].map(c =>
-    `<button class="${c === categorie ? 'actif' : ''}" data-cat="${c === null ? '' : encodeURIComponent(c)}">${c === null ? 'Tous' : c}</button>`).join('');
+    `<button class="${c === categorie ? 'actif' : ''}" data-cat="${c === null ? '' : encodeURIComponent(c)}">${c === null ? 'Tous' : c}</button>`).join('')
+    + (nb ? `<button class="alerte ${categorie === '⚠' ? 'actif' : ''}" data-cat="${encodeURIComponent('⚠')}">⚠ Alertes stock (${nb})</button>` : '');
 }
 
 function total() { return panier.reduce((s, l) => s + l.prix * l.quantite, 0); }
@@ -1761,12 +1898,79 @@ $('valider').addEventListener('click', async () => {
     $('etape-paiement').style.display = 'none'; $('etape-fin').style.display = '';
     panier.forEach(l => { const a = ARTICLES.find(x => x.reference === l.reference);   // stock affiché sur les tuiles
       if (a) a.stock = (a.stock === null || a.stock === undefined ? 0 : a.stock) - l.quantite; });
-    panier = []; dessinerTicket();
+    (d.alertes || []).forEach(al => { const a = ARTICLES.find(x => x.reference === al.reference);
+      if (a) { a.stock = al.stock; if (al.genre === 'negatif') a.recompter = true; } });
+    $('fin-alertes').innerHTML = (d.alertes || []).map(al => al.genre === 'negatif'
+      ? `<div class="al rouge">⚠ <b>${al.reference}</b> ${al.nom || ''} : stock négatif (${al.stock}) au magasin.
+         <br>Un nouveau comptage est demandé (il apparaît sur le téléphone).</div>`
+      : `<div class="al">📉 <b>${al.reference}</b> ${al.nom || ''} : plus que ${al.stock} pièce(s) au magasin (minimum ${al.stock_min}).</div>`).join('');
+    panier = []; dessinerTicket(); dessinerCats();
     viderRecherche();                                   // vente faite : zone de recherche remise à blanc
   } catch (err) { alert('Vente non enregistrée : ' + err.message); }
   $('valider').disabled = false;
 });
 $('nouvelle').addEventListener('click', () => { $('voile').classList.remove('ouvert'); viderRecherche(); $('scan').focus(); });
+
+// ---- transfert d'un emplacement vers le magasin
+let trArticle = null, trSource = null;
+function trMessage(t, ok) { $('tr-message').textContent = t; $('tr-message').className = 'pos-message ' + (ok ? 'bon' : 'mauvais'); }
+function ouvrirTransfert(ref) {
+  $('tr-ref').value = ref || ''; $('tr-article').innerHTML = ''; $('tr-zone').style.display = 'none';
+  $('tr-valider').disabled = true; trMessage('', true); trArticle = null;
+  $('voile-transfert').classList.add('ouvert');
+  if (ref) chercherTransfert(); else $('tr-ref').focus();
+}
+async function chercherTransfert() {
+  const v = $('tr-ref').value.trim(); if (!v) return;
+  const a = trouver(v);
+  if (!a) { trMessage('✖ Article « ' + v + ' » introuvable', false); return; }
+  trMessage('', true);
+  try {
+    const d = await (await fetch('/api/stock/' + encodeURIComponent(a.reference))).json();
+    if (!d.ok) throw new Error(d.erreur);
+    trArticle = a;
+    const ici = (d.stocks.find(s => s.emplacement === MAGASIN) || {stock: 0}).stock;
+    $('tr-article').innerHTML = `<b>${a.reference}</b> ${a.nom || ''}<br><span class="nom">Au magasin : ${ici} pièce(s)${a.stock_min ? ' — minimum ' + a.stock_min : ''}</span>`;
+    const autres = d.emplacements.filter(e => e !== MAGASIN).map(e => ({emplacement: e,
+      stock: (d.stocks.find(s => s.emplacement === e) || {stock: 0}).stock}));
+    d.stocks.forEach(s => { if (s.emplacement !== MAGASIN && !autres.some(x => x.emplacement === s.emplacement)) autres.push(s); });
+    autres.sort((x, y) => y.stock - x.stock);
+    if (!autres.length) { trMessage('Aucun autre emplacement défini.', false); return; }
+    $('tr-sources').innerHTML = autres.map(s => `<button class="mode" data-e="${encodeURIComponent(s.emplacement)}">📍 ${s.emplacement || '—'}<br><small>${s.stock} pc</small></button>`).join('');
+    choisirSource(autres[0].emplacement);
+    const manque = a.stock_min ? Math.max(1, a.stock_min - ici + 1) : 1;
+    $('tr-q').value = Math.min(manque, Math.max(1, autres[0].stock));
+    $('tr-zone').style.display = ''; $('tr-valider').disabled = !MAGASIN;
+    if (!MAGASIN) trMessage('Emplacement du magasin non défini (Maintenance).', false);
+  } catch (err) { trMessage('✖ ' + err.message, false); }
+}
+function choisirSource(e) {
+  trSource = e;
+  document.querySelectorAll('#tr-sources .mode').forEach(b => b.classList.toggle('actif', decodeURIComponent(b.dataset.e) === e));
+}
+$('ouvrir-transfert').addEventListener('click', () => ouvrirTransfert($('scan').value.trim()));
+$('tr-chercher').addEventListener('click', chercherTransfert);
+$('tr-ref').addEventListener('keydown', e => { if (e.key === 'Enter') chercherTransfert(); });
+$('tr-sources').addEventListener('click', e => { const b = e.target.closest('.mode'); if (b) choisirSource(decodeURIComponent(b.dataset.e)); });
+$('tr-moins').addEventListener('click', () => { $('tr-q').value = Math.max(1, (+$('tr-q').value || 1) - 1); });
+$('tr-plus').addEventListener('click', () => { $('tr-q').value = (+$('tr-q').value || 0) + 1; });
+$('tr-fermer').addEventListener('click', () => { $('voile-transfert').classList.remove('ouvert'); $('scan').focus(); });
+$('tr-valider').addEventListener('click', async () => {
+  const q = parseInt($('tr-q').value, 10);
+  if (!trArticle || !(q > 0)) { trMessage('Quantité invalide', false); return; }
+  $('tr-valider').disabled = true;
+  try {
+    const r = await fetch('/stock/transfert', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({reference: trArticle.reference, source: trSource, destination: MAGASIN, quantite: q})});
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.message);
+    trArticle.stock = d.stock_destination; trArticle.recompter = d.recompter;
+    dessinerCats(); dessinerGrille();
+    await chercherTransfert();                          // stocks à jour dans la fenêtre
+    trMessage('✔ ' + d.message, true);
+    setTimeout(() => { $('voile-transfert').classList.remove('ouvert'); $('scan').focus(); }, 2500);
+  } catch (err) { trMessage('✖ ' + err.message, false); $('tr-valider').disabled = false; }
+});
 dessinerCats(); dessinerGrille(); dessinerTicket();
 </script>
 </main></body></html>"""
@@ -1808,6 +2012,20 @@ STYLE_CAISSE = """<style>
  .t-prix{margin-top:auto;font-weight:700;color:var(--vert);font-size:15px} .t-prix.inconnu{color:var(--orange)}
  .t-stock{font-size:12px;color:var(--gris);background:#eef2f7;border-radius:999px;padding:1px 8px}
  .t-stock.vide{color:#fff;background:var(--rouge)}
+ .tuile{position:relative}
+ .tuile.bas{border:2px solid var(--orange);background:#fff8ee}
+ .tuile.recompter{border:2px solid var(--rouge);background:#fff3f3}
+ .t-alerte{position:absolute;top:6px;right:6px;font-size:11px;font-weight:700;color:#fff;background:var(--orange);
+   border-radius:999px;padding:2px 7px} .t-alerte.rouge{background:var(--rouge)}
+ .pos-cats button.alerte{border-color:var(--rouge);color:var(--rouge)}
+ .pos-cats button.alerte.actif{background:var(--rouge);color:#fff}
+ .fin-alertes .al{text-align:left;background:#fff8ee;border-left:5px solid var(--orange);border-radius:8px;padding:9px 12px;margin:8px 0;font-size:15px}
+ .fin-alertes .al.rouge{background:#fff3f3;border-color:var(--rouge)}
+ .tr-article{margin:10px 0;font-size:17px;min-height:24px}
+ .tr-qte{display:flex;gap:8px;align-items:center;margin:6px 0 12px}
+ .tr-qte input{width:110px;font-size:24px;text-align:center;padding:8px}
+ .tr-qte button{width:52px;height:52px;border-radius:10px;border:1px solid #c9d6e8;background:#fff;font-size:26px;cursor:pointer;color:var(--bleu)}
+ #tr-sources{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
  .pos-ticket{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px;position:sticky;top:14px;
    display:flex;flex-direction:column;max-height:calc(100vh - 170px)}
  .pos-ticket-titre{display:flex;justify-content:space-between;align-items:center}
@@ -1842,12 +2060,14 @@ STYLE_CAISSE = """<style>
 def caisse():
     emplacement = reglage("emplacement_caisse")
     stock = {ref: v["stock"] for (ref, empl), v in stock_actuel(inventaire_actif()["id"]).items() if empl == emplacement}
+    a_recompter = {r["reference"] for r in recomptages_ouverts() if r["emplacement"] == emplacement}
     articles = []
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         articles.append({"reference": a["reference"], "nom": a["nom"], "categorie": a["categorie"],
                          "prix_vente": a["prix_vente"] or 0, "code_barre": a["code_barre"],
                          "photo": url_photo_article(a["photo"]) if a["photo"] else None,
-                         "stock": stock.get(a["reference"])})
+                         "stock": stock.get(a["reference"]), "stock_min": a["stock_min"] or 0,
+                         "recompter": a["reference"] in a_recompter})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
     return render_template_string(html, articles=articles, emplacement=emplacement)
 
@@ -1883,8 +2103,89 @@ def caisse_vente():
     inv, empl, maintenant = inventaire_actif()["id"], reglage("emplacement_caisse"), datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     db().executemany("INSERT INTO mouvements (date, inventaire, reference, emplacement, quantite, type, vente) "
                      "VALUES (?, ?, ?, ?, ?, 'vente', ?)", [(maintenant, inv, l[0], empl, -l[2], vid) for l in lignes])
+    alertes = alertes_stock(inv, empl, {l[0] for l in lignes}, f"vente n° {vid}")
     db().commit()
-    return jsonify(ok=True, id=vid, total=total, rendu=rendu)
+    return jsonify(ok=True, id=vid, total=total, rendu=rendu, alertes=alertes)
+
+
+def alertes_stock(inv, empl, refs, origine):
+    """Après une vente : stock négatif -> recomptage demandé ; stock <= minimum -> alerte."""
+    stocks = stock_actuel(inv)
+    alertes = []
+    for ref in sorted(refs, key=cle_naturelle):
+        s = stocks.get((ref, empl), {}).get("stock", 0)
+        a = db().execute("SELECT nom, stock_min FROM articles WHERE reference = ?", (ref,)).fetchone()
+        mini = (a["stock_min"] or 0) if a else 0
+        if s < 0:
+            demander_recomptage(ref, empl, f"Stock négatif ({s}) après la {origine}")
+            alertes.append({"reference": ref, "nom": a["nom"] if a else "", "stock": s, "stock_min": mini,
+                            "genre": "negatif"})
+        elif mini and s <= mini:
+            alertes.append({"reference": ref, "nom": a["nom"] if a else "", "stock": s, "stock_min": mini,
+                            "genre": "bas"})
+    return alertes
+
+
+@app.post("/stock/transfert")
+def stock_transfert():
+    """Transfert d'un emplacement vers un autre (par défaut : le magasin). JSON (caisse) ou formulaire (page Stock)."""
+    d = request.get_json(silent=True) if request.is_json else request.form
+    d = d or {}
+    ref = str(d.get("reference") or "").strip()
+    a = db().execute("SELECT reference FROM articles WHERE reference = ?", (ref,)).fetchone()
+    source = str(d.get("source") or "").strip()
+    destination = str(d.get("destination") if d.get("destination") is not None else reglage("emplacement_caisse")).strip()
+    try:
+        q = int(d.get("quantite") or 0)
+    except (TypeError, ValueError):
+        q = 0
+    if a is None:
+        ok, message = False, f"Article « {ref} » introuvable."
+    else:
+        ok, message = transferer(ref, source, destination, q)
+    if request.is_json:
+        inv = inventaire_actif()["id"]
+        return jsonify(ok=ok, message=message, stock_destination=stock_a(inv, ref, destination) if ok else None,
+                       recompter=bool(db().execute("SELECT 1 FROM recomptages WHERE reference = ? AND emplacement = ? "
+                                                   "AND statut = 'ouvert'", (ref, destination)).fetchone())), \
+            (200 if ok else 400)
+    return redirect(url_for("stock", **({"ok": message} if ok else {"err": message})))
+
+
+@app.get("/api/stock/<path:ref>")
+def api_stock_article(ref):
+    """Stock d'un article par emplacement (fenêtre de transfert de la caisse)."""
+    a = db().execute("SELECT reference, nom FROM articles WHERE reference = ?", (ref,)).fetchone()
+    if a is None:
+        return jsonify(ok=False, erreur="article introuvable"), 404
+    stocks = [{"emplacement": e, "stock": v["stock"]} for (r, e), v in stock_actuel(inventaire_actif()["id"]).items()
+              if r == ref]
+    stocks.sort(key=lambda x: cle_naturelle(x["emplacement"]))
+    return jsonify(ok=True, reference=a["reference"], nom=a["nom"], stocks=stocks,
+                   emplacements=liste_emplacements(), magasin=reglage("emplacement_caisse"))
+
+
+@app.post("/recomptage")
+def recomptage_demander():
+    ref = (request.form.get("reference") or "").strip()
+    empl = (request.form.get("emplacement") or "").strip()
+    retour = request.form.get("retour") or url_for("stock")
+    if not retour.startswith("/"):
+        retour = url_for("stock")
+    if ref:
+        _, nouveau = demander_recomptage(ref, empl, "Demandé depuis le serveur")
+        db().commit()
+    sep = "&" if "?" in retour else "?"
+    return redirect(retour + sep + "ok=" + quote(f"Recomptage de {ref} à « {empl or '—'} » demandé : "
+                                                 "il apparaît sur les téléphones ✓"))
+
+
+@app.post("/recomptage/<int:rid>/annuler")
+def recomptage_annuler(rid):
+    db().execute("UPDATE recomptages SET statut = 'annule', fait = ? WHERE id = ? AND statut = 'ouvert'",
+                 (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), rid))
+    db().commit()
+    return redirect(url_for("stock", ok="Demande de recomptage retirée."))
 
 
 MODES = {"especes": "Espèces", "carte": "Carte", "virement": "Virement"}
@@ -1960,7 +2261,7 @@ PAGE_VENTES = """
       onsubmit="return confirm('Annuler la vente n° {{ v.id }} ?');"><button class="petit rouge">Annuler</button></form>{% endif %}</td>
   </tr>{% else %}<tr><td colspan="7" class="rien">Aucune vente ce jour-là</td></tr>{% endfor %}
   </table></div></section>
- <p class="nom">Ébauche de caisse : pas de TVA détaillée ni de lien avec le stock pour l'instant.</p>
+ <p class="nom">Ébauche de caisse : pas de TVA détaillée pour l'instant.</p>
 </main></body></html>"""
 
 
@@ -2021,6 +2322,66 @@ def caisse_ventes_csv():
 # ---------------------------------------------------------------- stock actuel
 
 PAGE_STOCK = """
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ {% if recomptages %}<section class="bloc alerte-rouge"><div class="bloc-titre"><h3>⚠ À recompter</h3>
+  <span class="compte">{{ recomptages|length }}</span>
+  <span class="nom" style="margin-left:auto">Visible sur les téléphones (écran d'accueil). Le nouveau comptage remplace l'ancien.</span></div>
+  <table><tr><th>Article</th><th>Emplacement</th><th>Pourquoi</th><th>Demandé le</th><th class="n">Stock calculé</th><th></th></tr>
+  {% for r in recomptages %}<tr><td class="ref"><a class="lien ref-code" href="/article/{{ r.reference }}">{{ r.reference }}</a>
+    {% if r.nom %}<div class="nom">{{ r.nom }}</div>{% endif %}</td>
+   <td>📍 {{ r.emplacement or "—" }}</td><td class="nom">{{ r.motif }}</td>
+   <td class="nom">{{ r.demande[8:10] }}/{{ r.demande[5:7] }} {{ r.demande[11:16] }}</td>
+   <td class="n"><b style="color:{{ 'var(--rouge)' if r.stock < 0 else 'inherit' }}">{{ r.stock }}</b></td>
+   <td style="white-space:nowrap">{% if r.emplacement == magasin %}<button class="petit" type="button"
+      onclick="ouvrirTransfert('{{ r.reference|e }}')">🔁 Transférer</button>{% endif %}
+    <form method="post" action="/recomptage/{{ r.id }}/annuler" style="display:inline"
+      onsubmit="return confirm('Retirer cette demande de recomptage ?');"><button class="petit rouge">Retirer</button></form></td></tr>{% endfor %}
+  </table></section>{% endif %}
+ {% if bas %}<section class="bloc alerte-orange"><div class="bloc-titre"><h3>📉 Stock bas au magasin</h3>
+  <span class="compte">{{ bas|length }}</span>
+  <span class="nom" style="margin-left:auto">Stock du magasin (« {{ magasin }} ») au minimum ou en dessous</span></div>
+  <table><tr><th>Article</th><th class="n">Magasin</th><th class="n">Minimum</th><th>Ailleurs</th><th></th></tr>
+  {% for b in bas %}<tr><td class="ref"><a class="lien ref-code" href="/article/{{ b.reference }}">{{ b.reference }}</a>
+    {% if b.nom %}<div class="nom">{{ b.nom }}</div>{% endif %}</td>
+   <td class="n"><b style="color:var(--{{ 'rouge' if b.stock <= 0 else 'orange' }})">{{ b.stock }}</b></td><td class="n">{{ b.stock_min }}</td>
+   <td>{% for e, q in b.ailleurs %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% else %}<span class="nom">nulle part</span>{% endfor %}</td>
+   <td>{% if b.ailleurs %}<button class="petit" type="button" onclick="ouvrirTransfert('{{ b.reference|e }}')">🔁 Transférer</button>{% endif %}</td></tr>{% endfor %}
+  </table></section>{% endif %}
+ <section class="bloc" id="transfert"><div class="bloc-titre"><h3>🔁 Transfert vers le magasin</h3></div>
+  <form method="post" action="/stock/transfert" class="form-transfert">
+   <label>Article<br><input class="recherche" name="reference" id="tr-ref" list="tr-articles" required
+     placeholder="Référence" style="min-width:160px" autocomplete="off"></label>
+   <datalist id="tr-articles">{% for r, n in refs %}<option value="{{ r }}">{{ n }}</option>{% endfor %}</datalist>
+   <label>Depuis<br><select name="source" id="tr-source" required>
+    {% for e in emplacements if e != magasin %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}</option>{% endfor %}</select></label>
+   <label>Vers<br><select name="destination">
+    {% for e in emplacements %}<option value="{{ e }}" {% if e == magasin %}selected{% endif %}>{{ e or "(sans emplacement)" }}{{ " (caisse)" if e == magasin else "" }}</option>{% endfor %}</select></label>
+   <label>Pièces<br><input name="quantite" type="number" min="1" value="1" required style="width:90px" class="recherche"></label>
+   <button class="petit plein">Transférer</button>
+   <span class="nom" id="tr-info"></span>
+  </form>
+  {% if not magasin %}<p class="nom" style="padding:0 18px 14px">⚠ L'emplacement du magasin (caisse) n'est pas défini : <a class="lien" href="/maintenance">Maintenance</a>.</p>{% endif %}
+ </section>
+ <script>
+ function ouvrirTransfert(ref) {
+   document.getElementById('tr-ref').value = ref; infoTransfert();
+   document.getElementById('transfert').scrollIntoView({behavior: 'smooth'});
+ }
+ async function infoTransfert() {
+   const ref = document.getElementById('tr-ref').value.trim(), info = document.getElementById('tr-info');
+   info.textContent = '';
+   if (!ref) return;
+   try {
+     const d = await (await fetch('/api/stock/' + encodeURIComponent(ref))).json();
+     if (!d.ok) { info.textContent = 'Article inconnu'; return; }
+     const dispo = d.stocks.filter(s => s.emplacement !== d.magasin && s.stock > 0);
+     info.textContent = dispo.length ? 'Disponible : ' + dispo.map(s => (s.emplacement || '—') + ' ' + s.stock).join(' · ') : 'Pas de stock ailleurs qu’au magasin';
+     if (dispo.length) document.getElementById('tr-source').value = dispo.sort((a, b) => b.stock - a.stock)[0].emplacement;
+   } catch (e) {}
+ }
+ document.getElementById('tr-ref').addEventListener('change', infoTransfert);
+ { const r = new URLSearchParams(location.search).get('transfert'); if (r) ouvrirTransfert(r); }
+ </script>
  <div class="outils">
   <form class="filtre" method="get">
    <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Article (référence, nom)">
@@ -2039,21 +2400,24 @@ PAGE_STOCK = """
   <div class="carte"><span class="ic">🏷️</span><b>{{ lignes|length }}</b><span class="lib">articles</span></div>
   <div class="carte pieces"><span class="ic">📦</span><b>{{ t.stock }}</b><span class="lib">pièces en stock</span></div>
   <div class="carte valeur"><span class="ic">💶</span><b>{{ euros(t.valeur) }}</b><span class="lib">valeur (prix d'achat)</span></div>
-  <div class="carte app"><span class="ic">🛒</span><b>{{ -t.mouv }}</b><span class="lib">pièces vendues</span></div>
+  <div class="carte app"><span class="ic">🛒</span><b>{{ -t.vendu }}</b><span class="lib">pièces vendues</span></div>
+  {% if recomptages or bas %}<div class="carte" style="border-left:5px solid var(--rouge)"><span class="ic">⚠</span>
+   <b>{{ recomptages|length }} / {{ bas|length }}</b><span class="lib">à recompter / stock bas</span></div>{% endif %}
  </div>
  <section class="bloc"><div class="bloc-titre"><h3>Stock actuel</h3><span class="compte">{{ lignes|length }}</span>
-  <span class="nom" style="margin-left:auto">Compté dans « {{ inv.nom }} » − ventes depuis</span></div>
+  <span class="nom" style="margin-left:auto">Compté dans « {{ inv.nom }} » − ventes ± transferts depuis (un recomptage remplace le comptage précédent)</span></div>
   <div class="defile"><table>
   <tr><th>Article</th><th>Catégorie</th><th>{{ 'Emplacement' if empl is not none else 'Détail par emplacement' }}</th>
-   <th class="n">Compté</th><th class="n">Vendu</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
+   <th class="n">Compté</th><th class="n">Vendu</th><th class="n">Transferts</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
   {% for l in lignes %}<tr>
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
    <td>{% for e, q in l.detail %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% endfor %}</td>
-   <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.mouv else 'vide' }}">{{ -l.mouv if l.mouv else "—" }}</td>
+   <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
+   <td class="n {{ '' if l.transf else 'vide' }}">{{ '%+d'|format(l.transf) if l.transf else "—" }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
    <td class="n">{{ euros(l.valeur) if l.prix else "—" }}</td></tr>
-  {% else %}<tr><td colspan="7" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="8" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
   </table></div></section>
  <section class="bloc"><div class="bloc-titre"><h3>Derniers mouvements</h3><span class="compte">{{ mouvements|length }}</span></div>
   <div class="defile"><table>
@@ -2061,6 +2425,7 @@ PAGE_STOCK = """
   {% for m in mouvements %}<tr><td class="nom">{{ m.date[8:10] }}/{{ m.date[5:7] }} {{ m.date[11:16] }}</td><td class="code">{{ m.reference }}</td>
    <td>{{ m.emplacement or "—" }}</td><td class="n"><b>{{ '%+d'|format(m.quantite) }}</b></td>
    <td>{% if m.type == 'vente' %}<a class="lien" href="/caisse/ticket/{{ m.vente }}" target="_blank">vente n° {{ m.vente }}</a>
+    {% elif m.type == 'transfert' %}🔁 transfert {{ 'vers' if m.quantite < 0 else 'depuis' }} « {{ m.autre or '—' }} »
     {% else %}annulation vente n° {{ m.vente }}{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="rien">Aucun mouvement depuis le début de l'inventaire</td></tr>{% endfor %}
   </table></div></section>
@@ -2085,8 +2450,8 @@ def lignes_stock():
         if q and q not in ref.lower() and q not in (nom or "").lower():
             continue
         g = groupes.setdefault(ref, {"reference": ref, "nom": nom, "categorie": categorie, "prix": prix or 0,
-                                     "compte": 0, "mouv": 0, "stock": 0, "detail": []})
-        for k in ("compte", "mouv", "stock"):
+                                     "compte": 0, "mouv": 0, "vendu": 0, "transf": 0, "stock": 0, "detail": []})
+        for k in ("compte", "mouv", "vendu", "transf", "stock"):
             g[k] += v[k]
         g["detail"].append((e, v["stock"]))
     lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
@@ -2103,10 +2468,32 @@ def stock():
     mouvements = db().execute("SELECT * FROM mouvements WHERE inventaire = ? ORDER BY id DESC LIMIT 40",
                               (inv["id"],)).fetchall()
     t = {"stock": sum(l["stock"] for l in lignes), "valeur": sum(l["valeur"] for l in lignes),
-         "mouv": sum(l["mouv"] for l in lignes)}
+         "vendu": sum(l["vendu"] for l in lignes)}
+    magasin = reglage("emplacement_caisse")
+    stocks = stock_actuel(inv["id"])
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, stock_min FROM articles")}
+    recomptages = []
+    for r in recomptages_ouverts():
+        d = dict(r)
+        d["nom"] = fiches[r["reference"]]["nom"] if r["reference"] in fiches else ""
+        d["stock"] = stocks.get((r["reference"], r["emplacement"]), {}).get("stock", 0)
+        recomptages.append(d)
+    bas = []
+    if magasin:
+        for ref, f in fiches.items():
+            s = stocks.get((ref, magasin), {}).get("stock", 0)
+            if f["stock_min"] and s <= f["stock_min"]:
+                ailleurs = sorted(((e, v["stock"]) for (r, e), v in stocks.items()
+                                   if r == ref and e != magasin and v["stock"] > 0), key=lambda x: cle_naturelle(x[0]))
+                bas.append({"reference": ref, "nom": f["nom"], "stock": s, "stock_min": f["stock_min"],
+                            "ailleurs": ailleurs})
+        bas.sort(key=lambda b: cle_naturelle(b["reference"]))
     return render_template_string(
         entete("Stock", "stock") + PAGE_STOCK, lignes=lignes, empl=empl, cat=cat, q=q, inv=inv, t=t,
         emplacements=emplacements, categories=liste_categories(), mouvements=mouvements, euros=euros,
+        recomptages=recomptages, bas=bas, magasin=magasin,
+        refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 
 
@@ -2120,7 +2507,7 @@ def stock_csv():
         for e, s in l["detail"]:
             w.writerow([l["reference"], l["nom"], l["categorie"], e, "", "", s, nombre_csv(l["prix"]) if l["prix"] else "",
                         nombre_csv(s * l["prix"]) if l["prix"] and s > 0 else ""])
-        w.writerow([l["reference"], l["nom"], l["categorie"], "TOTAL", l["compte"], -l["mouv"], l["stock"],
+        w.writerow([l["reference"], l["nom"], l["categorie"], "TOTAL", l["compte"], -l["vendu"], l["stock"],
                     nombre_csv(l["prix"]) if l["prix"] else "", nombre_csv(l["valeur"])])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="stock_{datetime.now():%Y%m%d}.csv"'})
@@ -2146,7 +2533,7 @@ PAGE_MAINTENANCE = """
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
     <b>reference</b> (obligatoire), nom, categorie, prix (achat), prix_vente, par_carton, cartons_par_gros,
-    emplacement, code_barre.
+    emplacement, code_barre, stock_min.
     Une case vide ne modifie pas la fiche existante.</p>
    <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
@@ -2248,7 +2635,7 @@ def logo_supprimer():
 
 
 COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",
-                     "emplacement", "code_barre"]
+                     "emplacement", "code_barre", "stock_min"]
 SYNONYMES = {
     "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
     "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
@@ -2261,6 +2648,8 @@ SYNONYMES = {
     "emplacement": "emplacement", "emplacement_habituel": "emplacement",
     "code_barre": "code_barre", "code_barres": "code_barre", "codebarre": "code_barre", "ean": "code_barre",
     "ean13": "code_barre", "ean_13": "code_barre", "gencod": "code_barre", "barcode": "code_barre",
+    "stock_min": "stock_min", "stock_minimum": "stock_min", "minimum": "stock_min", "stock_mini": "stock_min",
+    "seuil": "stock_min", "seuil_alerte": "stock_min",
 }
 
 
@@ -2276,7 +2665,8 @@ def exporter_articles():
     w.writerow(COLONNES_ARTICLES)
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
-                    nombre_csv(a["prix_vente"]) if a["prix_vente"] else "", a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"], a["code_barre"]])
+                    nombre_csv(a["prix_vente"]) if a["prix_vente"] else "", a["par_carton"] or "", a["cartons_par_gros"] or "",
+                    a["emplacement"], a["code_barre"], a["stock_min"] or ""])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
 
@@ -2319,7 +2709,7 @@ def importer_articles():
                     v[cle] = round(float(v[cle].replace("€", "").replace(" ", "").replace(",", ".")), 4)
                     if v[cle] < 0:
                         raise ValueError
-            for cle in ("par_carton", "cartons_par_gros"):
+            for cle in ("par_carton", "cartons_par_gros", "stock_min"):
                 if cle in v:
                     chiffres = re.match(r"\d+", v[cle])  # « 20Pcs » -> 20
                     if not chiffres:
@@ -2340,13 +2730,9 @@ def importer_articles():
                 del v["code_barre"]
         a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
         if a is None:
-            fiche = {"nom": "", "categorie": "", "prix": 0, "par_carton": 0, "cartons_par_gros": 0, "emplacement": ""}
-            fiche.update(v)
-            db().execute(
-                "INSERT INTO articles (reference, nom, categorie, prix, par_carton, cartons_par_gros, emplacement, modifie) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (ref, fiche["nom"], fiche["categorie"], fiche["prix"], fiche["par_carton"], fiche["cartons_par_gros"],
-                 fiche["emplacement"], maintenant_ms))
+            fiche = {"reference": ref, **v, "modifie": maintenant_ms}
+            db().execute(f"INSERT INTO articles ({', '.join(fiche)}) VALUES ({', '.join('?' * len(fiche))})",
+                         list(fiche.values()))
             crees += 1
         elif any(a[k] != val for k, val in v.items()):
             db().execute(f"UPDATE articles SET {', '.join(k + ' = ?' for k in v)}, modifie = ? WHERE reference = ?",

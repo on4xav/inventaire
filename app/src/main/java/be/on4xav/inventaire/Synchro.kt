@@ -55,6 +55,7 @@ class Synchro(
                             .put("cartons_par_gros", it.cartonsParGros)
                             .put("categorie", it.categorie)
                             .put("prix", it.prix)
+                            .put("recomptage", it.recomptage)
                             .put("sous_pieces", it.sousPieces ?: JSONObject.NULL)
                     )
                 }
@@ -128,6 +129,12 @@ class Synchro(
                         prefs.edit().putString(CLE_DERNIER_EMPL, ren.optString("nouveau")).apply()
                 }
                 liste.maxOfOrNull { it.optLong("id") }?.let { prefs.edit().putLong(CLE_VERSION_RENOMMAGES, it).apply() }
+            }
+            json.optJSONArray("recomptages")?.let { r ->
+                store.enregistrerRecomptages((0 until r.length()).map { r.getJSONObject(it) }.map {
+                    Recomptage(it.optInt("id"), it.optString("reference"), it.optString("emplacement"),
+                        it.optString("demande"), it.optString("motif"))
+                })
             }
             json.optJSONArray("emplacements")?.let { e ->
                 store.appliquerEmplacementsServeur((0 until e.length()).map { e.optString(it) })

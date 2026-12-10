@@ -9,6 +9,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+data class Recomptage(val id: Int, val reference: String, val emplacement: String, val demande: String, val motif: String)
+
 data class Entree(
     val date: String,
     val reference: String,
@@ -22,7 +24,8 @@ data class Entree(
     val sousPieces: Int? = null,              // mode pièce : sous-pièces restantes (facultatif)
     val cartonsParGros: Int = 0,              // cartons par gros carton (mode gros)
     val categorie: String = "",               // catégorie de l'article (vide = sans catégorie)
-    val prix: Double = 0.0                    // prix unitaire par pièce (0 = inconnu)
+    val prix: Double = 0.0,                   // prix unitaire par pièce (0 = inconnu)
+    val recomptage: Int = 0                   // n° de la demande de recomptage satisfaite par cette saisie
 ) {
     /** Valeur du stock compté dans cette saisie. */
     fun valeur(): Double = pieces() * prix
@@ -428,8 +431,39 @@ class InventaireStore(private val dossier: File) {
 
     @Synchronized
     fun marquerPhotoEnvoyee(id: String) { repereEnvoi(id).createNewFile() }
+
+    // ---- demandes de recomptage reçues du serveur (stock négatif, ou demandées depuis le serveur)
+    private val fichierRecomptages = File(dossier, "recomptages.csv")
+    private val fichierRecomptagesFaits = File(dossier, "recomptages_faits.txt")
+
+    /** Remplace la liste par celle du serveur (demandes encore ouvertes). */
+    @Synchronized
+    fun enregistrerRecomptages(liste: List<Recomptage>) {
+        fichierRecomptages.writeText(liste.joinToString("") {
+            listOf(it.id.toString(), it.reference, it.emplacement, it.demande, it.motif).joinToString(";") { c -> champ(c) } + "\n"
+        }, Charsets.UTF_8)
+        // un recomptage fait ici ne reste « fait » que tant que le serveur ne l'a pas encore clôturé
+        val ouverts = liste.map { it.id.toString() }.toSet()
+        ecrireLignes(fichierRecomptagesFaits, lireLignes(fichierRecomptagesFaits).filter { it in ouverts })
+    }
+
+    /** Demandes encore à faire sur ce téléphone. */
+    @Synchronized
+    fun recomptagesAFaire(): List<Recomptage> {
+        val faits = lireLignes(fichierRecomptagesFaits).toSet()
+        return lireLignes(fichierRecomptages).mapNotNull { l ->
+            val c = decouper(l)
+            val id = c.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+            Recomptage(id, c.getOrNull(1).orEmpty(), c.getOrNull(2).orEmpty(), c.getOrNull(3).orEmpty(), c.getOrNull(4).orEmpty())
+        }.filter { it.id.toString() !in faits }
+    }
+
+    @Synchronized
+    fun marquerRecomptageFait(id: Int) {
+        ecrireLignes(fichierRecomptagesFaits, lireLignes(fichierRecomptagesFaits) + id.toString())
+    }
     private val entete =
-        "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros;categorie;prix"
+        "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros;categorie;prix;recomptage"
 
     @Synchronized
     fun lire(): MutableList<Entree> {
@@ -452,7 +486,12 @@ class InventaireStore(private val dossier: File) {
 
     @Synchronized
     fun supprimer(id: String) {
-        ecrireTout(lire().filter { it.id != id })
+        val tout = lire()
+        // saisie de recomptage effacée : la demande redevient à faire (le serveur la rouvre aussi)
+        tout.firstOrNull { it.id == id && it.recomptage > 0 }?.let { e ->
+            ecrireLignes(fichierRecomptagesFaits, lireLignes(fichierRecomptagesFaits).filter { it != e.recomptage.toString() })
+        }
+        ecrireTout(tout.filter { it.id != id })
         photo(id).delete(); repereEnvoi(id).delete()
         fichierSuppressions.appendText(id + "\n", Charsets.UTF_8) // à supprimer aussi sur le Raspberry
     }
@@ -605,7 +644,7 @@ class InventaireStore(private val dossier: File) {
         listOf(
             e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement,
             e.unite, e.parCarton.toString(), e.sousPieces?.toString() ?: "", e.cartonsParGros.toString(),
-            e.categorie, e.prix.toString()
+            e.categorie, e.prix.toString(), e.recomptage.toString()
         )
             .joinToString(";") { champ(it) }
 
@@ -629,10 +668,12 @@ class InventaireStore(private val dossier: File) {
         val parGros = c.getOrNull(10)?.trim()?.toIntOrNull() ?: 0
         val categorie = c.getOrNull(11)?.trim().orEmpty()
         val prix = c.getOrNull(12)?.trim()?.toDoubleOrNull() ?: 0.0
+        val recomptage = c.getOrNull(13)?.trim()?.toIntOrNull() ?: 0
         return if (id.isEmpty())
             Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement, unite = unite, parCarton = parCarton,
                 sousPieces = sousPieces, cartonsParGros = parGros, categorie = categorie, prix = prix), true)
-        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces, parGros, categorie, prix), false)
+        else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces, parGros, categorie,
+            prix, recomptage), false)
     }
 
     private fun decouper(l: String): List<String> {

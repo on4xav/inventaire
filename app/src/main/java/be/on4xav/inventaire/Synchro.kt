@@ -109,7 +109,8 @@ class Synchro(
                     categorie = a.optString("categorie"),
                     prix = a.optDouble("prix", 0.0),
                     nom = a.optString("nom"),
-                    emplacement = a.optString("emplacement")
+                    emplacement = a.optString("emplacement"),
+                    codeBarre = a.optString("code_barre")
                 )
             }.filter { it.first.isNotBlank() }
             if (fiches.isNotEmpty()) store.appliquerFichesServeur(fiches.toMap())

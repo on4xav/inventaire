@@ -63,7 +63,8 @@ data class Fiche(
     val categorie: String = "",
     val prix: Double = 0.0,
     val nom: String = "",             // désignation (saisie sur le serveur)
-    val emplacement: String = ""      // emplacement habituel (saisi sur le serveur)
+    val emplacement: String = "",     // emplacement habituel (saisi sur le serveur)
+    val codeBarre: String = ""        // code-barres de l'article (saisi ou généré sur le serveur)
 )
 
 private val formatEuros = java.text.DecimalFormat("#,##0.00", java.text.DecimalFormatSymbols(Locale.FRANCE).apply {
@@ -141,7 +142,8 @@ class InventaireStore(private val dossier: File) {
                         c.getOrNull(3)?.trim().orEmpty(),
                         c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0,
                         c.getOrNull(5)?.trim().orEmpty(),
-                        c.getOrNull(6)?.trim().orEmpty()
+                        c.getOrNull(6)?.trim().orEmpty(),
+                        c.getOrNull(7)?.trim().orEmpty()
                     )
                 }
             }
@@ -158,7 +160,7 @@ class InventaireStore(private val dossier: File) {
             m.entries.joinToString("") { (ref, f) ->
                 listOf(
                     ref, f.parCarton.toString(), f.cartonsParGros.toString(), f.categorie, f.prix.toString(),
-                    f.nom, f.emplacement
+                    f.nom, f.emplacement, f.codeBarre
                 )
                     .joinToString(";") { champ(it) } + "\n"
             },
@@ -340,6 +342,13 @@ class InventaireStore(private val dossier: File) {
         if (refs.isEmpty()) return
         val m = fiches()
         if (refs.any { m.remove(it) != null }) ecrireFiches(m)
+    }
+
+    /** Référence de l'article qui porte ce code-barres (null si aucun). */
+    fun referenceParCode(code: String): String? {
+        val c = code.trim()
+        if (c.isEmpty()) return null
+        return fiches().entries.firstOrNull { it.value.codeBarre.equals(c, ignoreCase = true) }?.key
     }
 
     /** Nom (désignation) d'un article s'il est connu. */

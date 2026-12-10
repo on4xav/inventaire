@@ -15,6 +15,7 @@ Serveur d'inventaire pour Raspberry Pi (réseau local).
 Base de données : inventaire.db (SQLite) à côté de ce script.
 """
 import csv
+import hashlib
 import io
 import os
 import re
@@ -41,6 +42,72 @@ DONNEES = os.environ.get("INVENTAIRE_DONNEES", os.path.join(DOSSIER, "donnees"))
 os.makedirs(DONNEES, exist_ok=True)
 LOGO_FORMATS = {"png", "jpg", "jpeg", "gif", "webp", "svg"}
 LOGO_TAILLE_MAX = 2 * 1024 * 1024
+PHOTOS_ARTICLES = os.path.join(DONNEES, "articles")
+os.makedirs(PHOTOS_ARTICLES, exist_ok=True)
+PHOTO_ARTICLE_MAX = 10 * 1024 * 1024
+CODE_VALIDE = re.compile(r"[A-Za-z0-9.\-_/]{1,40}")
+
+# ---------------------------------------------------------------- codes-barres EAN-13
+_EAN_L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
+_EAN_G = ["0100111", "0110011", "0011011", "0100001", "0011101", "0111001", "0000101", "0010001", "0001001", "0010111"]
+_EAN_R = ["1110010", "1100110", "1101100", "1000010", "1011100", "1001110", "1010000", "1000100", "1001000", "1110100"]
+_EAN_PARITE = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"]
+
+
+def ean13_controle(douze):
+    """Chiffre de contrôle d'un EAN-13 à partir des 12 premiers chiffres."""
+    s = sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(douze))
+    return str((10 - s % 10) % 10)
+
+
+def est_ean13(code):
+    return len(code) == 13 and code.isdigit() and ean13_controle(code[:12]) == code[12]
+
+
+def ean13_svg(code, module=2, hauteur=70):
+    """Dessin SVG d'un EAN-13 (barres + chiffres), sans bibliothèque externe."""
+    if not est_ean13(code):
+        return ""
+    gauche = "".join((_EAN_L if p == "L" else _EAN_G)[int(c)] for p, c in zip(_EAN_PARITE[int(code[0])], code[1:7]))
+    droite = "".join(_EAN_R[int(c)] for c in code[7:])
+    motif = "101" + gauche + "01010" + droite + "101"
+    longues = set(range(0, 3)) | set(range(45, 50)) | set(range(92, 95))  # barres de garde
+    marge = 11 * module
+    largeur = marge + 95 * module + 7 * module
+    barres = []
+    for i, b in enumerate(motif):
+        if b == "1":
+            h = hauteur + (8 if i in longues else 0)
+            barres.append(f'<rect x="{marge + i * module}" y="0" width="{module}" height="{h}"/>')
+    t = hauteur + 20
+    x_g, x_d = marge + 3 * module, marge + 50 * module
+    chiffres = (f'<text x="{marge - 4}" y="{t}" text-anchor="end">{code[0]}</text>'
+                f'<text x="{x_g + 21 * module}" y="{t}" text-anchor="middle" letter-spacing="{module * 2.2}">{code[1:7]}</text>'
+                f'<text x="{x_d + 21 * module}" y="{t}" text-anchor="middle" letter-spacing="{module * 2.2}">{code[7:]}</text>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {largeur} {t + 4}" width="{largeur}" height="{t + 4}" '
+            f'font-family="monospace" font-size="{module * 8}" fill="#000">'
+            f'<rect width="100%" height="100%" fill="#fff"/>{"".join(barres)}{chiffres}</svg>')
+
+
+def prochain_code_interne():
+    """Code EAN-13 interne suivant (plage 20…, réservée à l'usage interne d'un commerce)."""
+    plus_grand = 0
+    for (code,) in db().execute("SELECT code_barre FROM articles WHERE code_barre LIKE '20%'"):
+        if est_ean13(code):
+            plus_grand = max(plus_grand, int(code[2:12]))
+    douze = "20" + str(plus_grand + 1).zfill(10)
+    return douze + ean13_controle(douze)
+
+
+def nom_photo_article(ref, ext):
+    return hashlib.sha1(ref.encode("utf-8")).hexdigest()[:16] + "." + ext
+
+
+def url_photo_article(nom):
+    chemin = os.path.join(PHOTOS_ARTICLES, nom)
+    if not nom or not os.path.exists(chemin):
+        return None
+    return f"/article-photo/{nom}?v={int(os.path.getmtime(chemin))}"
 ID_VALIDE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 # Quantités converties en pièces :
@@ -165,6 +232,12 @@ def initialiser():
            BEGIN DELETE FROM articles_supprimes WHERE reference = NEW.reference; END"""
     )
     c.execute("INSERT OR IGNORE INTO categories (nom) SELECT DISTINCT categorie FROM saisies WHERE categorie != ''")
+    colonnes_art = [r[1] for r in c.execute("PRAGMA table_info(articles)")]
+    if "code_barre" not in colonnes_art:
+        c.execute("ALTER TABLE articles ADD COLUMN code_barre TEXT NOT NULL DEFAULT ''")
+    if "photo" not in colonnes_art:
+        c.execute("ALTER TABLE articles ADD COLUMN photo TEXT NOT NULL DEFAULT ''")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_code_barre ON articles(code_barre) WHERE code_barre != ''")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -502,6 +575,10 @@ PAGE = """<!doctype html>
  form.fiche input,form.fiche select{font-size:16px;padding:9px 11px;width:100%;max-width:440px;border:1px solid #c9d3df;border-radius:9px}
  form.fiche input:focus,form.fiche select:focus,.ligne-cat input:focus{outline:2px solid #1f5fad55;border-color:var(--bleu)}
  form.fiche > button{display:block}
+ .fiche-grille{display:grid;grid-template-columns:minmax(0,640px) minmax(0,440px);gap:22px;align-items:start;margin-bottom:22px}
+ @media(max-width:1150px){.fiche-grille{grid-template-columns:1fr}}
+ .code-svg{background:#fff;border:1px solid var(--bord);border-radius:10px;padding:10px;text-align:center;overflow:auto}
+ .code-svg svg{max-width:100%;height:auto}
  form.fiche button,.gros{margin-top:18px;padding:11px 20px;font-size:16px;border-radius:10px;border:0;
    background:var(--bleu);color:#fff;cursor:pointer;font-weight:600;font-family:inherit}
  .ok{background:#e6f5e9;border:1px solid #a6d6b0;padding:11px 15px;border-radius:10px;margin-bottom:14px}
@@ -570,10 +647,10 @@ PAGE = """<!doctype html>
  </div>
   <section class="bloc"><div class="bloc-titre"><h3>Totaux par référence</h3><span class="compte">{{ totaux|length }}</span></div>
    <div class="defile"><table>
-   <tr>{% if photo_ref %}<th>Photo</th>{% endif %}<th>Article</th><th>Catégorie</th><th class="n">Gros ctn</th><th class="n">Cartons</th>
+   <tr>{% if vignettes %}<th>Photo</th>{% endif %}<th>Article</th><th>Catégorie</th><th class="n">Gros ctn</th><th class="n">Cartons</th>
     <th class="n">Vrac</th><th class="n">Total pcs</th><th class="n">Prix</th><th class="n">Valeur</th></tr>
    {% for t in totaux %}<tr>
-    {% if photo_ref %}<td>{% if photo_ref.get(t.reference) %}<a href="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" target="_blank"><img class="mini" src="{{ url_for('voir_photo', ident=photo_ref[t.reference]) }}" loading="lazy"></a>{% endif %}</td>{% endif %}
+    {% if vignettes %}<td>{% if vignettes.get(t.reference) %}<a href="{{ vignettes[t.reference] }}" target="_blank"><img class="mini" src="{{ vignettes[t.reference] }}" loading="lazy"></a>{% endif %}</td>{% endif %}
     <td class="ref"><a class="lien ref-code" href="{{ url_for('article', ref=t.reference) }}" title="Modifier la fiche">{{ t.reference }}</a>
      {% if noms.get(t.reference) %}<div class="nom">{{ noms[t.reference] }}</div>{% endif %}</td>
     <td>{% if t.categorie %}<span class="puce">{{ t.categorie }}</span>{% endif %}</td>
@@ -647,9 +724,16 @@ def accueil():
         if r["id"] in avec_photo:
             n_photos += 1
             photo_ref.setdefault(r["reference"], r["id"])  # photo la plus récente de chaque référence
+    vignettes = {ref: url_for("voir_photo", ident=i) for ref, i in photo_ref.items()}
+    for r in db().execute("SELECT reference, photo FROM articles WHERE photo != ''"):
+        if r["reference"] not in vignettes:
+            u = url_photo_article(r["photo"])
+            if u:
+                vignettes[r["reference"]] = u
     return render_template_string(
         PAGE, inv=inv, stats=stats, totaux=totaux, dernieres=dernieres, anciens=anciens,
         avec_photo=avec_photo, photo_ref=photo_ref, stats_photos=n_photos,
+        vignettes={t["reference"]: vignettes[t["reference"]] for t in totaux if t["reference"] in vignettes},
         cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
         noms={r[0]: r[1] for r in db().execute("SELECT reference, nom FROM articles WHERE nom != ''")},
         maj=etat_maj(), menu=menu("accueil"), logo=logo_html(),
@@ -787,21 +871,25 @@ PAGE_ARTICLES = """
  </div>
  <table><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
-  <th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
+  <th>Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
  {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
-  <td><a class="lien ref-code" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
+  <td>{% if photos.get(a.reference) %}<img class="mini" src="{{ photos[a.reference] }}" loading="lazy">{% endif %}</td>
+  <td><a class="lien ref-code" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a>
+   {% if a.code_barre %}<div class="nom" style="font-family:monospace">▮▯▮ {{ a.code_barre }}</div>{% endif %}</td>
   <td>{{ a.nom }}</td><td>{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</td>
   <td class="n">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</td>
   <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
   <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
- {% else %}<tr><td colspan="8">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+ {% else %}<tr><td colspan="9">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
  <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.</p>
 </main></body></html>"""
 
 PAGE_ARTICLE = """
  {% if erreur %}<div class="erreur">{{ erreur }}</div>{% endif %}
+ {% if message %}<div class="ok">{{ message }}</div>{% endif %}
+ <div class="fiche-grille">
  <form class="fiche" method="post">
   <label>Référence</label>
   {% if a.reference %}<input value="{{ a.reference }}" disabled><input type="hidden" name="reference" value="{{ a.reference }}">
@@ -828,10 +916,40 @@ PAGE_ARTICLE = """
    </select>
    <a class="lien" href="/emplacements">Gérer les emplacements</a>
   </div>
+  <label>Code-barres</label>
+  <input name="code_barre" value="{{ a.code_barre or '' }}" placeholder="Scanner ou taper le code existant" autocomplete="off">
+  {% if not a.code_barre %}<label style="text-transform:none;letter-spacing:0;font-weight:600;color:var(--texte);font-size:15px">
+   <input type="checkbox" name="generer" style="width:auto"> Pas de code ? En générer un automatiquement (code interne 20…)</label>{% endif %}
   <button>Enregistrer</button>
   <p class="nom">La catégorie et le prix sont aussi appliqués aux saisies de l'inventaire en cours.
    Les téléphones récupèrent la fiche automatiquement.</p>
  </form>
+ {% if a.reference %}<aside>
+  <div class="carte-maint">
+   <h3>▮▯▮ Code-barres</h3>
+   {% if svg %}<div class="code-svg">{{ svg|safe }}</div>
+    <div class="boutons" style="margin-top:10px">
+     <a href="{{ url_for('etiquette', ref=a.reference) }}" target="_blank">🖨 Imprimer l'étiquette</a></div>
+   {% elif a.code_barre %}<p style="font-family:monospace;font-size:20px;margin:10px 0">{{ a.code_barre }}</p>
+    <p class="nom">Code enregistré (le dessin n'est proposé que pour les codes EAN-13).</p>
+   {% else %}<p class="nom">Aucun code-barres. Tapez le code existant dans la fiche, ou cochez « générer automatiquement ».</p>
+    <form method="post" action="{{ url_for('article_code_auto', ref=a.reference) }}">
+     <button class="petit plein">⚡ Générer un code maintenant</button></form>{% endif %}
+  </div>
+  <div class="carte-maint" style="margin-top:18px">
+   <h3>📷 Photo</h3>
+   <div class="apercu" style="height:auto;min-height:150px;padding:8px">
+    {% if photo %}<a href="{{ photo }}" target="_blank"><img src="{{ photo }}" style="max-height:260px;max-width:100%;border-radius:8px"></a>
+    {% else %}Aucune photo{% endif %}</div>
+   <form method="post" action="{{ url_for('article_photo', ref=a.reference) }}" enctype="multipart/form-data" class="ligne-cat">
+    <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="environment" required>
+    <button class="petit plein">{{ 'Remplacer' if photo else 'Envoyer' }}</button></form>
+   {% if photo %}<form method="post" action="{{ url_for('article_photo_supprimer', ref=a.reference) }}" style="margin-top:8px"
+         onsubmit="return confirm('Retirer la photo ?');"><button class="petit rouge">Retirer la photo</button></form>{% endif %}
+   <p class="nom">JPEG, PNG ou WebP, 10 Mo maximum. Sur un téléphone, le bouton propose l'appareil photo.</p>
+  </div>
+ </aside>{% endif %}
+ </div>
  {% if a.reference %}<form method="post" action="{{ url_for('article_supprimer', ref=a.reference) }}"
    onsubmit="return confirm(this.dataset.msg);" style="margin-top:18px"
    data-msg="Supprimer définitivement l'article {{ a.reference }} ?{% if saisies %}&#10;Ses {{ saisies|length }} saisie(s) de l'inventaire en cours sont gardées.{% endif %}">
@@ -852,6 +970,12 @@ def supprimer_articles(refs):
     maintenant_ms = int(time.time() * 1000)
     n = 0
     for ref in refs:
+        p = db().execute("SELECT photo FROM articles WHERE reference = ?", (ref,)).fetchone()
+        if p and p[0]:
+            try:
+                os.remove(os.path.join(PHOTOS_ARTICLES, p[0]))
+            except OSError:
+                pass
         if db().execute("DELETE FROM articles WHERE reference = ?", (ref,)).rowcount:
             db().execute("INSERT OR REPLACE INTO articles_supprimes (reference, quand) VALUES (?, ?)", (ref, maintenant_ms))
             n += 1
@@ -884,13 +1008,14 @@ def articles():
         sql += " AND a.categorie = ?"
         params.append(cat)
     if q:
-        sql += " AND (a.reference LIKE ? OR a.nom LIKE ?)"
-        params += [f"%{q}%", f"%{q}%"]
+        sql += " AND (a.reference LIKE ? OR a.nom LIKE ? OR a.code_barre LIKE ?)"
+        params += [f"%{q}%", f"%{q}%", f"%{q}%"]
     liste = db().execute(sql + " ORDER BY a.reference", params).fetchall()
     categories = liste_categories() + [""]
     return render_template_string(
         entete("Articles", "articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
         categories=categories, euros=euros, message=request.args.get("ok"),
+        photos={a["reference"]: u for a in liste if a["photo"] and (u := url_photo_article(a["photo"]))},
     )
 
 
@@ -914,6 +1039,18 @@ def article(ref):
                 raise ValueError
         except ValueError:
             erreur = "Prix ou conditionnement invalide (exemple de prix : 2,50)."
+        code = re.sub(r"\s+", "", f.get("code_barre") or "")
+        if not code and f.get("generer"):
+            code = prochain_code_interne()
+        if code and not CODE_VALIDE.fullmatch(code):
+            erreur = "Code-barres invalide (chiffres, lettres, - . _ / uniquement)."
+        elif len(code) == 13 and code.isdigit() and not est_ean13(code):
+            erreur = f"Le code {code} n'est pas un EAN-13 valide (le dernier chiffre de contrôle devrait être {ean13_controle(code[:12])})."
+        elif code:
+            autre = db().execute("SELECT reference FROM articles WHERE code_barre = ? AND reference != ?",
+                                 (code, reference)).fetchone()
+            if autre:
+                erreur = f"Le code-barres {code} est déjà utilisé par l'article {autre[0]}."
         if not reference:
             erreur = "La référence est obligatoire."
         elif not ref and db().execute("SELECT 1 FROM articles WHERE reference = ?", (reference,)).fetchone():
@@ -923,25 +1060,28 @@ def article(ref):
             if categorie:
                 db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
             valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), par_carton, par_gros,
-                       (f.get("emplacement") or "").strip()[:60], int(time.time() * 1000))
+                       (f.get("emplacement") or "").strip()[:60], code, int(time.time() * 1000))
             if ref:
                 db().execute(
                     "UPDATE articles SET nom = ?, categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, "
-                    "emplacement = ?, modifie = ? WHERE reference = ?", valeurs + (reference,))
+                    "emplacement = ?, code_barre = ?, modifie = ? WHERE reference = ?", valeurs + (reference,))
             else:
                 db().execute(
-                    "INSERT INTO articles (nom, categorie, prix, par_carton, cartons_par_gros, emplacement, modifie, "
-                    "reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
+                    "INSERT INTO articles (nom, categorie, prix, par_carton, cartons_par_gros, emplacement, code_barre, "
+                    "modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", valeurs + (reference,))
             # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
             db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
                          (categorie, round(prix, 4), reference, inv["id"]))
             db().commit()
+            if not ref:  # nouvel article : on reste sur sa fiche pour ajouter photo / étiquette
+                return redirect(url_for("article", ref=reference, ok=f"Article {reference} créé ✓"))
             return redirect(url_for("articles", ok=f"Fiche {reference} enregistrée ✓"))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
-                  "cartons_par_gros": 0, "emplacement": ""}
+                  "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": ""}
     if erreur:  # on réaffiche ce qui a été tapé
         fiche = dict(fiche)
-        fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros")})
+        fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros",
+                                                "code_barre")})
     prix_txt = f.get("prix") if erreur else (nombre_csv(fiche["prix"]) if fiche["prix"] else "")
     saisies = db().execute(
         f"SELECT *, {PIECES_LIGNE} pieces, ({PIECES_LIGNE}) * prix valeur FROM saisies "
@@ -951,7 +1091,109 @@ def article(ref):
     return render_template_string(
         entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
+        svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
+        message=request.args.get("ok"),
     )
+
+
+@app.post("/article/<path:ref>/code-auto")
+def article_code_auto(ref):
+    a = db().execute("SELECT code_barre FROM articles WHERE reference = ?", (ref,)).fetchone()
+    if a is None:
+        return "Article introuvable", 404
+    if not a[0]:
+        code = prochain_code_interne()
+        db().execute("UPDATE articles SET code_barre = ?, modifie = ? WHERE reference = ?",
+                     (code, int(time.time() * 1000), ref))
+        db().commit()
+        return redirect(url_for("article", ref=ref, ok=f"Code-barres {code} attribué ✓"))
+    return redirect(url_for("article", ref=ref))
+
+
+@app.post("/article/<path:ref>/photo")
+def article_photo(ref):
+    a = db().execute("SELECT photo FROM articles WHERE reference = ?", (ref,)).fetchone()
+    if a is None:
+        return "Article introuvable", 404
+    fichier = request.files.get("photo")
+    if fichier is None or not fichier.filename:
+        return redirect(url_for("article", ref=ref))
+    donnees = fichier.read(PHOTO_ARTICLE_MAX + 1)
+    if len(donnees) > PHOTO_ARTICLE_MAX:
+        return redirect(url_for("article", ref=ref, ok="⚠ Photo trop lourde (10 Mo maximum)."))
+    if donnees.startswith(b"\xff\xd8"):
+        ext = "jpg"
+    elif donnees.startswith(b"\x89PNG"):
+        ext = "png"
+    elif donnees[:4] == b"RIFF" and donnees[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        return redirect(url_for("article", ref=ref, ok="⚠ Ce fichier n'est pas une photo JPEG, PNG ou WebP."))
+    if a[0]:  # ancienne photo
+        try:
+            os.remove(os.path.join(PHOTOS_ARTICLES, a[0]))
+        except OSError:
+            pass
+    nom = nom_photo_article(ref, ext)
+    with open(os.path.join(PHOTOS_ARTICLES, nom), "wb") as f:
+        f.write(donnees)
+    db().execute("UPDATE articles SET photo = ?, modifie = ? WHERE reference = ?", (nom, int(time.time() * 1000), ref))
+    db().commit()
+    return redirect(url_for("article", ref=ref, ok="Photo enregistrée ✓"))
+
+
+@app.post("/article/<path:ref>/photo/supprimer")
+def article_photo_supprimer(ref):
+    a = db().execute("SELECT photo FROM articles WHERE reference = ?", (ref,)).fetchone()
+    if a and a[0]:
+        try:
+            os.remove(os.path.join(PHOTOS_ARTICLES, a[0]))
+        except OSError:
+            pass
+        db().execute("UPDATE articles SET photo = '', modifie = ? WHERE reference = ?", (int(time.time() * 1000), ref))
+        db().commit()
+    return redirect(url_for("article", ref=ref, ok="Photo retirée ✓"))
+
+
+@app.get("/article-photo/<nom>")
+def photo_article(nom):
+    if not re.fullmatch(r"[0-9a-f]{16}\.(jpg|png|webp)", nom):
+        return "Introuvable", 404
+    return send_from_directory(PHOTOS_ARTICLES, nom, max_age=86400)
+
+
+PAGE_ETIQUETTE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<title>Étiquette {{ a.reference }}</title>
+<style>
+ body{font-family:"Segoe UI",Roboto,system-ui,sans-serif;margin:20px;color:#000}
+ .outils{margin-bottom:16px;display:flex;gap:10px;align-items:center;font-size:15px}
+ .outils button{padding:9px 16px;font-size:15px;border-radius:8px;border:0;background:#1F5FAD;color:#fff;cursor:pointer}
+ .planche{display:flex;flex-wrap:wrap;gap:6mm}
+ .etiquette{width:62mm;border:1px dashed #bbb;border-radius:3mm;padding:3mm;text-align:center;box-sizing:border-box;break-inside:avoid}
+ .etiquette .ref{font-weight:700;font-size:13pt}
+ .etiquette .nom{font-size:9pt;margin:1mm 0 2mm;min-height:2.4em}
+ .etiquette svg{width:100%;height:auto}
+ @media print{.outils{display:none} body{margin:0} .etiquette{border-color:#ddd}}
+</style></head><body>
+<form class="outils" method="get">Nombre d'étiquettes
+ <input type="number" name="n" value="{{ n }}" min="1" max="200" style="width:70px;font-size:15px;padding:6px">
+ <button type="submit" style="background:#fff;color:#1F5FAD;border:1px solid #1F5FAD">Afficher</button>
+ <button type="button" onclick="window.print()">🖨 Imprimer</button></form>
+<div class="planche">{% for i in range(n) %}<div class="etiquette">
+ <div class="ref">{{ a.reference }}</div><div class="nom">{{ a.nom }}</div>{{ svg|safe }}</div>{% endfor %}</div>
+</body></html>"""
+
+
+@app.get("/article/<path:ref>/etiquette")
+def etiquette(ref):
+    a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
+    if a is None or not est_ean13(a["code_barre"]):
+        return "Pas de code-barres EAN-13 pour cet article", 404
+    try:
+        n = max(1, min(200, int(request.args.get("n", "1"))))
+    except ValueError:
+        n = 1
+    return render_template_string(PAGE_ETIQUETTE, a=a, n=n, svg=ean13_svg(a["code_barre"]))
 
 
 # ---------------------------------------------------------------- gestion des emplacements
@@ -1181,7 +1423,7 @@ PAGE_MAINTENANCE = """
   <div class="carte-maint">
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
-    <b>reference</b> (obligatoire), nom, categorie, prix, par_carton, cartons_par_gros, emplacement.
+    <b>reference</b> (obligatoire), nom, categorie, prix, par_carton, cartons_par_gros, emplacement, code_barre.
     Une case vide ne modifie pas la fiche existante.</p>
    <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
@@ -1260,7 +1502,7 @@ def logo_supprimer():
     return redirect(url_for("maintenance", ok="Logo retiré ✓"))
 
 
-COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros", "emplacement"]
+COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros", "emplacement", "code_barre"]
 SYNONYMES = {
     "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
     "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
@@ -1269,6 +1511,8 @@ SYNONYMES = {
     "par_carton": "par_carton", "pieces_par_carton": "par_carton", "conditionnement": "par_carton",
     "cartons_par_gros": "cartons_par_gros", "cartons_par_gros_carton": "cartons_par_gros",
     "emplacement": "emplacement", "emplacement_habituel": "emplacement",
+    "code_barre": "code_barre", "code_barres": "code_barre", "codebarre": "code_barre", "ean": "code_barre",
+    "ean13": "code_barre", "ean_13": "code_barre", "gencod": "code_barre", "barcode": "code_barre",
 }
 
 
@@ -1284,7 +1528,7 @@ def exporter_articles():
     w.writerow(COLONNES_ARTICLES)
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
-                    a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"]])
+                    a["par_carton"] or "", a["cartons_par_gros"] or "", a["emplacement"], a["code_barre"]])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
 
@@ -1338,6 +1582,13 @@ def importer_articles():
         for cle in ("nom", "categorie", "emplacement"):
             if cle in v:
                 v[cle] = v[cle][:120 if cle == "nom" else 60]
+        if "code_barre" in v:
+            v["code_barre"] = re.sub(r"\s+", "", v["code_barre"])
+            autre = db().execute("SELECT reference FROM articles WHERE code_barre = ? AND reference != ?",
+                                 (v["code_barre"], ref)).fetchone()
+            if not CODE_VALIDE.fullmatch(v["code_barre"]) or autre:
+                erreurs.append(f"ligne {num} ({ref} : code-barres {'déjà utilisé par ' + autre[0] if autre else 'invalide'})")
+                del v["code_barre"]
         a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
         if a is None:
             fiche = {"nom": "", "categorie": "", "prix": 0, "par_carton": 0, "cartons_par_gros": 0, "emplacement": ""}
@@ -1365,7 +1616,7 @@ def importer_articles():
     db().commit()
     message = f"Import terminé ✓ — {crees} article(s) créé(s), {modifies} modifié(s), {inchanges} inchangé(s)."
     if erreurs:
-        message += f" Lignes ignorées (prix ou conditionnement illisible) : {', '.join(erreurs[:10])}" + \
+        message += f" Lignes à vérifier : {', '.join(erreurs[:10])}" + \
                    (" …" if len(erreurs) > 10 else "")
     return redirect(url_for("maintenance", ok=message))
 

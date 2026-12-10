@@ -580,8 +580,9 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Scannez ou tapez la référence de l'article", Toast.LENGTH_SHORT).show()
                     return
                 }
-                if (v != refCourante) sourceRef = "manuel"
-                refCourante = v
+                val ref = articleDepuis(v) // code-barres tapé ou scanné par un lecteur externe
+                if (ref != refCourante) sourceRef = "manuel"
+                refCourante = ref
                 allerEtape(3)
             }
             3 -> valider()
@@ -594,8 +595,15 @@ class MainActivity : AppCompatActivity() {
         fermerCamera(redonnerFocus = false)
         when (etape) {
             1 -> { emplCourant = valeur; allerEtape(2) }
-            2 -> { refCourante = valeur; sourceRef = source; allerEtape(3) }
+            2 -> { refCourante = articleDepuis(valeur); sourceRef = source; allerEtape(3) }
         }
+    }
+
+    /** Un code-barres d'article (défini sur le serveur) est remplacé par la référence de l'article. */
+    private fun articleDepuis(valeur: String): String {
+        val ref = store.referenceParCode(valeur) ?: return valeur
+        if (ref != valeur) Toast.makeText(this, "Code-barres $valeur → $ref", Toast.LENGTH_SHORT).show()
+        return ref
     }
 
     /** Les 3 pavés en haut : bleu = étape en cours, vert = fait (avec la valeur lue), gris = à venir. */

@@ -777,6 +777,15 @@
             android:textSize="18sp"
             app:cornerRadius="16dp" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilReglages"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:text="⚙   Réglages (adresse du Raspberry)"
+            android:textSize="17sp" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="0dp"

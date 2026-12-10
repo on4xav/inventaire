@@ -33,6 +33,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import java.util.Locale
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -257,6 +258,7 @@ class MainActivity : AppCompatActivity() {
         b.btnAccueilListe.setOnClickListener { afficherPage(Page.LISTE) }
         b.btnAccueilRecomptages.setOnClickListener { choisirRecomptage() }
         b.btnAccueilSynchro.setOnClickListener { lancerSynchro(manuel = true) }
+        b.btnAccueilReglages.setOnClickListener { reglages() }
 
         // --- page emplacements
         adaptateurEmplacements = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
@@ -1499,43 +1501,92 @@ class MainActivity : AppCompatActivity() {
         decouverte.arreter()
     }
 
+    /** « 192.168.1.197 », « inventaire.local » ou « http://x:5000 » -> adresse complète ; vide = automatique. */
+    private fun adresseComplete(saisie: String): String {
+        var url = saisie.trim().trimEnd('/')
+        if (url.isEmpty()) return ""
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
+        val hote = url.substringAfter("://")
+        if (!hote.contains(':')) url += ":5000" // port du serveur par défaut
+        return url
+    }
+
     private fun reglages() {
         val marge = (16 * resources.displayMetrics.density).toInt()
+        fun titre(t: String) = TextView(this).apply {
+            text = t; textSize = 13f; setPadding(0, marge, 0, 0); setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
         val champUrl = EditText(this).apply {
-            hint = "vide = automatique"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            hint = "ex. 192.168.1.197 ou inventaire.local"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
             setText(prefs.getString(Synchro.CLE_URL, ""))
         }
         val champNom = EditText(this).apply {
-            hint = "Nom de ce téléphone (ex. Crosscall 1)"
+            hint = "ex. Crosscall 1"
+            setSingleLine()
             setText(prefs.getString(Synchro.CLE_APPAREIL, ""))
         }
+        val resultat = TextView(this).apply { textSize = 15f; setPadding(0, marge / 2, 0, 0) }
         val boite = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(marge, marge / 2, marge, 0)
+            setPadding(marge, 0, marge, 0)
+            addView(titre("Adresse IP ou nom du Raspberry (vide = recherche automatique)"))
             addView(champUrl)
+            addView(titre("Nom de ce téléphone"))
             addView(champNom)
+            addView(resultat)
         }
-        AlertDialog.Builder(this)
+        val dialogue = AlertDialog.Builder(this)
             .setTitle("Réglages Raspberry")
             .setMessage(
                 (if (decouverte.adresse != null) "Trouvé sur le Wi-Fi : ${decouverte.nom}\n(${decouverte.adresse})"
                  else "Aucun Raspberry trouvé sur le Wi-Fi pour l'instant.") +
-                    "\n\nLaissez l'adresse vide pour la recherche automatique, ou tapez-la pour la forcer."
+                    "\nAdresse utilisée : ${synchro.url().ifEmpty { "aucune" }}"
             )
             .setView(boite)
             .setPositiveButton("Enregistrer") { _, _ ->
-                var url = champUrl.text.toString().trim()
-                if (url.isNotEmpty() && !url.startsWith("http")) url = "http://$url"
+                val url = adresseComplete(champUrl.text.toString())
                 prefs.edit()
                     .putString(Synchro.CLE_URL, url)
                     .putString(Synchro.CLE_APPAREIL, champNom.text.toString().trim())
                     .apply()
                 etatSynchro = ""
-                lancerSynchro()
+                lancerSynchro(manuel = true)
             }
+            .setNeutralButton("Tester", null)
             .setNegativeButton("Annuler", null)
-            .show()
+            .create()
+        dialogue.setOnShowListener {
+            // « Tester » ne ferme pas la fenêtre : on essaie l'adresse tapée (ou celle trouvée sur le Wi-Fi)
+            dialogue.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val url = adresseComplete(champUrl.text.toString()).ifEmpty { decouverte.adresse.orEmpty() }
+                if (url.isEmpty()) { resultat.text = "Tapez une adresse (aucun Raspberry trouvé automatiquement)."; return@setOnClickListener }
+                resultat.text = "⏳ Test de $url…"
+                Thread {
+                    val texte = try {
+                        val c = java.net.URL("$url/api/ping").openConnection() as java.net.HttpURLConnection
+                        c.connectTimeout = 4000; c.readTimeout = 4000
+                        try {
+                            if (c.responseCode == 200) {
+                                val j = org.json.JSONObject(c.inputStream.bufferedReader().readText())
+                                "✔ Raspberry trouvé : « ${j.optString("inventaire")} »"
+                            } else "✖ Le serveur répond avec l'erreur ${c.responseCode}"
+                        } finally { c.disconnect() }
+                    } catch (e: java.net.ConnectException) {
+                        "✖ $url refuse la connexion : l'appareil existe mais le serveur d'inventaire n'y tourne pas"
+                    } catch (e: java.net.SocketTimeoutException) {
+                        "✖ Pas de réponse de $url (mauvaise adresse, ou autre Wi-Fi ?)"
+                    } catch (e: java.net.UnknownHostException) {
+                        "✖ Nom inconnu sur ce réseau : essayez l'adresse IP"
+                    } catch (e: Exception) {
+                        "✖ ${e.javaClass.simpleName} ${e.message.orEmpty().take(60)}"
+                    }
+                    runOnUiThread { resultat.text = texte }
+                }.start()
+            }
+        }
+        dialogue.show()
     }
 
     // ---------- Divers ----------

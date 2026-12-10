@@ -1485,27 +1485,105 @@ def telecharger(url, maxi=PHOTO_ARTICLE_MAX + 1, delai=20):
         return r.read(maxi)
 
 
-def photos_du_catalogue(html, base):
-    """{référence: url de la photo} : chaque « Réf. XXX » prend la dernière photo qui la précède
-    (et qui suit la référence précédente ; « Photo à venir » = pas de photo)."""
-    def marque(m):
-        attr = (re.search(r"\bdata-src\s*=\s*[\"']([^\"']+)", m.group(0), re.I)
-                or re.search(r"\bsrc\s*=\s*[\"']([^\"']+)", m.group(0), re.I))
+def produits_du_catalogue(html, base):
+    """Produits de la page du catalogue : [{reference, nom, categorie, par_carton, photo}], dans l'ordre.
+
+    La page est lue comme une suite : titres de rubrique (h2) = catégorie, photos, « Réf. XXX »,
+    puis le nom du produit (premier titre h3/h4 après la référence) et « 20Pcs » (pièces par carton).
+    Chaque référence prend la dernière photo vue depuis la référence précédente (« Photo à venir » = aucune)."""
+    def photo(m):
+        tag = m.group(0)
+        attr = (re.search(r"\bdata-src\s*=\s*[\"']([^\"']+)", tag, re.I)
+                or re.search(r"\bsrc\s*=\s*[\"']([^\"']+)", tag, re.I))
         if not attr or attr.group(1).startswith("data:"):
             return " "
         return f" \x00IMG {urllib.parse.urljoin(base, html_mod.unescape(attr.group(1)))}\x00 "
-    texte = re.sub(r"<img\b[^>]*>", marque, html, flags=re.I)
-    texte = re.sub(r"<(script|style)\b.*?</\1>", " ", texte, flags=re.I | re.S)
-    texte = html_mod.unescape(re.sub(r"<[^>]+>", " ", texte))
-    resultat, photo = {}, None
-    for m in re.finditer(r"\x00IMG (\S+)\x00|R[ée]f(?:[ée]rence)?\.?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-_/]*)", texte):
-        if m.group(1):
-            photo = m.group(1)
+
+    def titre(m):
+        texte = html_mod.unescape(re.sub(r"<[^>]+>", " ", m.group(2)))
+        texte = re.sub(r"\s+", " ", texte).strip()
+        return f" \x00{m.group(1).upper()} {texte}\x00 " if texte else " "
+
+    t = re.sub(r"<(script|style|noscript)\b.*?</\1>", " ", html, flags=re.I | re.S)
+    t = re.sub(r"<img\b[^>]*>", photo, t, flags=re.I)
+    t = re.sub(r"<(h[1-4])\b[^>]*>(.*?)</\1>", lambda m: titre(m) if "\x00IMG" not in m.group(2) else m.group(2),
+               t, flags=re.I | re.S)
+    t = html_mod.unescape(re.sub(r"<[^>]+>", " ", t))
+    produits, vus, doublons = [], set(), []
+    categorie, derniere_photo, courant = "", None, None
+    motif = re.compile(r"\x00IMG (\S+)\x00|\x00(H[1-4]) ([^\x00]*)\x00|"
+                       r"R[ée]f(?:[ée]rence)?\.?\s*:?\s*([A-Za-z0-9][A-Za-z0-9.\-_/]*)|(\d+)\s*(?:pcs|pces|pi[èe]ces)\b",
+                       re.I)
+    for m in motif.finditer(t):
+        if m.group(1):                                   # photo
+            derniere_photo = m.group(1)
+            courant = None if courant and courant["nom"] else courant
+        elif m.group(2):                                 # titre
+            niveau, texte = m.group(2).upper(), m.group(3).strip()
+            if courant is not None and not courant["nom"] and niveau in ("H3", "H4"):
+                courant["nom"] = texte[:120]
+            elif niveau == "H2":
+                categorie, courant = texte[:60], None
+        elif m.group(4):                                 # Réf. XXX
+            ref = m.group(4)[:60]
+            courant = None
+            if ref.lower() in vus:
+                doublons.append(ref)
+                derniere_photo = None
+                continue
+            vus.add(ref.lower())
+            courant = {"reference": ref, "nom": "", "categorie": categorie, "par_carton": 0, "photo": derniere_photo}
+            produits.append(courant)
+            derniere_photo = None
+        elif m.group(5) and courant is not None and not courant["par_carton"]:
+            courant["par_carton"] = int(m.group(5))
+    # « Réf. » sans nom, sans photo ni conditionnement : pas un produit (ex. « Réf. TVA » en bas de page)
+    produits = [p for p in produits if p["nom"] or p["photo"] or p["par_carton"]]
+    produits_du_catalogue.doublons = doublons
+    return produits
+
+
+def photos_du_catalogue(html, base):
+    """{référence: url de la photo}."""
+    return {p["reference"]: p["photo"] for p in produits_du_catalogue(html, base) if p["photo"]}
+
+
+def lire_site(site):
+    site = (site or SITE_CATALOGUE).strip()
+    if not re.match(r"https?://", site):
+        site = "https://" + site
+    return site, telecharger(site, maxi=8 * 1024 * 1024).decode("utf-8", errors="replace")
+
+
+def charger_photos_site(trouvees, remplacer):
+    """Télécharge les photos {réf: url} sur les articles correspondants. -> (ok, déjà, inconnues, erreurs)"""
+    articles = {a["reference"].lower(): a for a in db().execute("SELECT reference, photo FROM articles")}
+    a_faire, deja, inconnues = [], 0, []
+    for ref, url in trouvees.items():
+        a = articles.get(ref.lower())
+        if a is None:
+            inconnues.append(ref)
+        elif a["photo"] and url_photo_article(a["photo"]) and not remplacer:
+            deja += 1
         else:
-            if photo and m.group(2).lower() not in {k.lower() for k in resultat}:
-                resultat[m.group(2)] = photo
-            photo = None
-    return resultat
+            a_faire.append((a["reference"], a["photo"], url))
+    from concurrent.futures import ThreadPoolExecutor
+
+    def charger(tache):
+        try:
+            return tache, telecharger(tache[2]), None
+        except Exception as e:
+            return tache, None, str(e)
+    ok, erreurs = 0, []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for (ref, ancienne, url), donnees, err in pool.map(charger, a_faire):
+            err = err or enregistrer_photo_article(ref, donnees, ancienne)
+            if err:
+                erreurs.append(ref)
+            else:
+                ok += 1
+    db().commit()
+    return ok, deja, inconnues, erreurs
 
 
 @app.post("/article/<path:ref>/photo/supprimer")
@@ -2828,6 +2906,19 @@ PAGE_MAINTENANCE = """
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
   </div>
   <div class="carte-maint">
+   <h3>🌐 Articles du site cliteur.be</h3>
+   <p class="nom">Lit le catalogue en ligne et <b>crée les articles</b> qui manquent : référence, nom, catégorie
+    (rubrique du site), pièces par carton et photo. Les fiches existantes ne sont complétées que là où elles sont vides ;
+    les prix et le stock ne sont jamais touchés.</p>
+   <form method="post" action="/maintenance/articles-site" class="pile" style="max-width:none"
+     onsubmit="this.querySelector('button').disabled = true; this.querySelector('button').textContent = '⏳ Lecture du site… (jusqu’à une minute)';">
+    <input name="site" value="https://www.cliteur.be/" style="padding:9px 12px">
+    <label class="coche"><input type="checkbox" name="photos" checked> Récupérer aussi les photos</label>
+    <label class="coche"><input type="checkbox" name="ecraser"> Remplacer le nom / la catégorie des fiches existantes par ceux du site</label>
+    <button class="petit plein">🌐 Ajouter les articles du site</button>
+   </form>
+  </div>
+  <div class="carte-maint">
    <h3>🌐 Photos du site cliteur.be</h3>
    <p class="nom">Va lire le catalogue en ligne et met sur chaque article la photo du site qui porte la même référence
     (Réf. NV1 → article NV1). Les descriptions ne sont pas modifiées.</p>
@@ -2948,48 +3039,80 @@ def maintenance_stock_zero():
 
 @app.post("/maintenance/photos-site")
 def maintenance_photos_site():
-    site = (request.form.get("site") or SITE_CATALOGUE).strip()
-    if not re.match(r"https?://", site):
-        site = "https://" + site
-    remplacer = bool(request.form.get("remplacer"))
     try:
-        page = telecharger(site, maxi=8 * 1024 * 1024).decode("utf-8", errors="replace")
+        site, page = lire_site(request.form.get("site"))
     except Exception as e:
-        return redirect(url_for("maintenance", err=f"Impossible de lire {site} ({e}). Le Raspberry a-t-il accès à Internet ?"))
+        return redirect(url_for("maintenance", err=f"Impossible de lire le site ({e}). Le Raspberry a-t-il accès à Internet ?"))
     trouvees = photos_du_catalogue(page, site)
     if not trouvees:
         return redirect(url_for("maintenance", err=f"Aucune photo avec référence trouvée sur {site}."))
-    articles = {a["reference"].lower(): a for a in db().execute("SELECT reference, photo FROM articles")}
-    a_faire, deja, inconnues = [], 0, []
-    for ref, url in trouvees.items():
-        a = articles.get(ref.lower())
-        if a is None:
-            inconnues.append(ref)
-        elif a["photo"] and url_photo_article(a["photo"]) and not remplacer:
-            deja += 1
-        else:
-            a_faire.append((a["reference"], a["photo"], url))
-    from concurrent.futures import ThreadPoolExecutor
-    def charger(t):
-        try:
-            return t, telecharger(t[2]), None
-        except Exception as e:
-            return t, None, str(e)
-    ok, erreurs = 0, []
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for (ref, ancienne, url), donnees, err in pool.map(charger, a_faire):
-            err = err or enregistrer_photo_article(ref, donnees, ancienne)
-            if err:
-                erreurs.append(ref)
-            else:
-                ok += 1
-    db().commit()
+    ok, deja, inconnues, erreurs = charger_photos_site(trouvees, bool(request.form.get("remplacer")))
     message = (f"Photos du site : {ok} article(s) mis à jour ✓ — {len(trouvees)} photo(s) trouvée(s) sur le site, "
                f"{deja} article(s) avaient déjà une photo (gardée)")
     if inconnues:
         message += f", {len(inconnues)} référence(s) du site absentes des articles ({', '.join(inconnues[:8])}{' …' if len(inconnues) > 8 else ''})"
     if erreurs:
         message += f", échec pour : {', '.join(erreurs[:8])}"
+    return redirect(url_for("maintenance", ok=message + "."))
+
+
+def categorie_existante(nom):
+    """Même catégorie déjà créée (sans tenir compte des majuscules ni des accents) ou nouvelle."""
+    cle = normaliser_entete(nom)
+    for c in liste_categories():
+        if normaliser_entete(c) == cle:
+            return c
+    return nom
+
+
+@app.post("/maintenance/articles-site")
+def maintenance_articles_site():
+    """Ajoute les articles du catalogue en ligne ; les fiches existantes ne sont complétées que là où elles sont vides
+    (ou mises à jour depuis le site si la case est cochée)."""
+    try:
+        site, page = lire_site(request.form.get("site"))
+    except Exception as e:
+        return redirect(url_for("maintenance", err=f"Impossible de lire le site ({e}). Le Raspberry a-t-il accès à Internet ?"))
+    produits = produits_du_catalogue(page, site)
+    if not produits:
+        return redirect(url_for("maintenance", err=f"Aucun article avec « Réf. » trouvé sur {site}."))
+    ecraser = bool(request.form.get("ecraser"))
+    maintenant_ms = int(time.time() * 1000)
+    inv = inventaire_actif()
+    crees, completes, inchanges = [], 0, 0
+    for p in produits:
+        cat = categorie_existante(p["categorie"]) if p["categorie"] else ""
+        if cat:
+            db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (cat,))
+        a = db().execute("SELECT * FROM articles WHERE reference = ? COLLATE NOCASE", (p["reference"],)).fetchone()
+        site_val = {"nom": p["nom"], "categorie": cat, "par_carton": p["par_carton"]}
+        if a is None:
+            db().execute("INSERT INTO articles (reference, nom, categorie, par_carton, modifie) VALUES (?, ?, ?, ?, ?)",
+                         (p["reference"], p["nom"], cat, p["par_carton"], maintenant_ms))
+            crees.append(p["reference"])
+            continue
+        maj = {k: v for k, v in site_val.items() if v and (ecraser or not a[k]) and a[k] != v}
+        if maj:
+            db().execute(f"UPDATE articles SET {', '.join(k + ' = ?' for k in maj)}, modifie = ? WHERE reference = ?",
+                         list(maj.values()) + [maintenant_ms, a["reference"]])
+            if "categorie" in maj:
+                db().execute("UPDATE saisies SET categorie = ? WHERE reference = ? AND inventaire = ?",
+                             (maj["categorie"], a["reference"], inv["id"]))
+            completes += 1
+        else:
+            inchanges += 1
+    db().commit()
+    message = (f"Catalogue du site : {len(produits)} article(s) lu(s) — {len(crees)} créé(s), "
+               f"{completes} complété(s)/mis à jour, {inchanges} déjà à jour")
+    if request.form.get("photos"):
+        ok, _, _, erreurs = charger_photos_site({p["reference"]: p["photo"] for p in produits if p["photo"]}, False)
+        message += f" ; {ok} photo(s) ajoutée(s)" + (f" (échec : {', '.join(erreurs[:5])})" if erreurs else "")
+    doublons = getattr(produits_du_catalogue, "doublons", [])
+    if doublons:
+        message += f" ; référence(s) présente(s) plusieurs fois sur le site (seule la 1re est prise) : {', '.join(doublons[:8])}"
+    sans_nom = [p["reference"] for p in produits if not p["nom"]]
+    if sans_nom:
+        message += f" ; nom non trouvé pour : {', '.join(sans_nom[:8])}"
     return redirect(url_for("maintenance", ok=message + "."))
 
 

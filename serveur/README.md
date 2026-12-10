@@ -3,7 +3,18 @@
 Reçoit les saisies de l'appli Inventaire par le Wi-Fi local, affiche les totaux en direct
 et exporte les CSV pour Excel.
 
-## Installation (une seule fois)
+## Installation sur un Raspberry vierge (le plus simple)
+
+Une seule commande, avec l'utilisateur normal (pas `sudo`) :
+
+```bash
+curl -sSL https://raw.githubusercontent.com/on4xav/inventaire/main/serveur/installer.sh | bash
+```
+
+Elle installe les logiciels, télécharge le programme dans `~/inventaire`, crée le démarrage automatique
+(quel que soit le nom d'utilisateur) et l'annonce Wi-Fi pour l'appli. On peut la relancer sans risque.
+
+## Installation à la main (détail)
 
 ```bash
 sudo apt update && sudo apt install -y git python3-flask

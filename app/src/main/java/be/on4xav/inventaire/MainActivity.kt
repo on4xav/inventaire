@@ -256,6 +256,7 @@ class MainActivity : AppCompatActivity() {
         b.btnAccueilEmplacements.setOnClickListener { afficherPage(Page.EMPLACEMENTS) }
         b.btnAccueilListe.setOnClickListener { afficherPage(Page.LISTE) }
         b.btnAccueilRecomptages.setOnClickListener { choisirRecomptage() }
+        b.btnAccueilSynchro.setOnClickListener { lancerSynchro(manuel = true) }
 
         // --- page emplacements
         adaptateurEmplacements = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
@@ -1452,14 +1453,26 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Raspberry ----------
 
-    private fun lancerSynchro() {
-        if (synchroEnCours) return
+    private fun lancerSynchro(manuel: Boolean = false) {
+        if (synchroEnCours) {
+            if (manuel) Toast.makeText(this, "Synchronisation déjà en cours…", Toast.LENGTH_SHORT).show()
+            return
+        }
         synchroEnCours = true
+        if (manuel) {
+            b.btnAccueilSynchro.isEnabled = false
+            b.btnAccueilSynchro.text = "⏳   Synchronisation…"
+        }
         synchroExecutor.execute {
             val r = synchro.envoyer()
             runOnUiThread {
                 synchroEnCours = false
                 etatSynchro = r.message
+                b.btnAccueilSynchro.isEnabled = true
+                b.btnAccueilSynchro.text = "🔄   Synchroniser maintenant"
+                if (manuel) Toast.makeText(this,
+                    if (r.ok) "✔ Synchronisé avec le Raspberry (saisies envoyées, articles et emplacements à jour)"
+                    else "✖ ${r.message}", Toast.LENGTH_LONG).show()
                 if (synchro.saisiesArchivees > 0) {
                     Toast.makeText(this, "Le serveur a démarré un nouvel inventaire : ${synchro.saisiesArchivees} " +
                         "ancienne(s) saisie(s) retirée(s) de la liste (gardées dans les archives)", Toast.LENGTH_LONG).show()

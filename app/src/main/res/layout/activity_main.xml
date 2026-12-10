@@ -767,6 +767,16 @@
             android:textSize="19sp"
             app:cornerRadius="16dp" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnAccueilSynchro"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:layout_marginTop="16dp"
+            android:text="🔄   Synchroniser maintenant"
+            android:textSize="18sp"
+            app:cornerRadius="16dp" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="0dp"

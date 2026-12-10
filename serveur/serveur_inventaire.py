@@ -464,7 +464,16 @@ def inventaire_actif():
 @app.get("/api/ping")
 def ping():
     inv = inventaire_actif()
-    return jsonify(ok=True, inventaire=inv["nom"])
+    return jsonify(ok=True, inventaire=inv["nom"], inventaire_id=inv["id"])
+
+
+@app.get("/api/saisies/ids")
+def api_saisies_ids():
+    """Identifiants des saisies de l'inventaire en cours : le téléphone retire de sa liste celles qui n'y sont plus
+    (stock remis à zéro, nouvel inventaire, anciens inventaires supprimés)."""
+    inv = inventaire_actif()
+    return jsonify(inventaire_id=inv["id"], inventaire=inv["nom"],
+                   ids=[r[0] for r in db().execute("SELECT id FROM saisies WHERE inventaire = ?", (inv["id"],))])
 
 
 @app.post("/api/saisies")

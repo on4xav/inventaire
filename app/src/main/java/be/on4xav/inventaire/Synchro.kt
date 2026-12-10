@@ -31,6 +31,8 @@ class Synchro(
         val base = url()
         if (base.isEmpty()) return Resultat(false, "recherche du Raspberry…")
         return try {
+            // 0) le serveur a-t-il changé d'inventaire (stock remis à zéro, nouvel inventaire) ?
+            verifierInventaire(base)
             // 1) les suppressions faites sur le téléphone
             for (id in store.suppressionsEnAttente()) {
                 val code = requete("DELETE", "$base/api/saisies/${URLEncoder.encode(id, "UTF-8")}", null)
@@ -80,6 +82,37 @@ class Synchro(
         } catch (e: Exception) {
             Resultat(false, "Raspberry injoignable")
         }
+    }
+
+    /** Nombre de saisies retirées de la liste lors de la dernière synchro (pour prévenir l'utilisateur). */
+    @Volatile var saisiesArchivees = 0
+
+    private fun lireJson(adresse: String): JSONObject? {
+        val c = URL(adresse).openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 3000
+            c.readTimeout = 10000
+            if (c.responseCode != 200) null else JSONObject(c.inputStream.bufferedReader(Charsets.UTF_8).readText())
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /**
+     * Quand l'inventaire actif du serveur change (ou au premier passage), les saisies déjà envoyées qui ne sont
+     * plus dans l'inventaire du serveur sont retirées de la liste (mises dans les archives du téléphone).
+     * Les saisies pas encore envoyées sont gardées et partent dans le nouvel inventaire.
+     */
+    private fun verifierInventaire(base: String) {
+        val ping = lireJson("$base/api/ping") ?: return
+        if (!ping.has("inventaire_id")) return // ancien serveur
+        val id = ping.optLong("inventaire_id")
+        if (prefs.getLong(CLE_INVENTAIRE, -1L) == id) return
+        val json = lireJson("$base/api/saisies/ids") ?: return
+        val ids = json.optJSONArray("ids") ?: return
+        val surServeur = (0 until ids.length()).map { ids.optString(it) }.toSet()
+        saisiesArchivees += store.archiverAbsentes(surServeur)
+        prefs.edit().putLong(CLE_INVENTAIRE, json.optLong("inventaire_id", id)).apply()
     }
 
     private fun envoyerEmplacements(base: String) {
@@ -184,6 +217,7 @@ class Synchro(
         const val CLE_APPAREIL = "nom_appareil"
         const val CLE_VERSION_ARTICLES = "version_articles"
         const val CLE_VERSION_RENOMMAGES = "version_renommages"
+        const val CLE_INVENTAIRE = "inventaire_serveur"
         const val CLE_DERNIER_EMPL = "dernier_emplacement" // même clé que dans MainActivity
     }
 }

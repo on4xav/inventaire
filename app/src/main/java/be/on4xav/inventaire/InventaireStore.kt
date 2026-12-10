@@ -524,6 +524,26 @@ class InventaireStore(private val dossier: File) {
         fichier.writeText(contenu.toString(), Charsets.UTF_8)
     }
 
+    /** Retire de la liste les saisies envoyées que le serveur n'a plus (nouvel inventaire) ; gardées dans archives/. */
+    @Synchronized
+    fun archiverAbsentes(surServeur: Set<String>): Int {
+        val tout = lire()
+        val (parties, gardees) = tout.partition { it.envoye && it.id !in surServeur }
+        if (parties.isEmpty()) return 0
+        val h = horodatage()
+        val dest = File(dossier, "archives/inventaire_${h}_serveur.csv")
+        dest.parentFile?.mkdirs()
+        dest.writeText(entete + "\n" + parties.joinToString("") { versLigne(it) + "\n" }, Charsets.UTF_8)
+        val photosArchive = File(dossier, "archives/photos_${h}_serveur")
+        parties.forEach { e ->
+            val p = photo(e.id)
+            if (p.exists()) { photosArchive.mkdirs(); p.renameTo(File(photosArchive, p.name)) }
+            repereEnvoi(e.id).delete()
+        }
+        ecrireTout(gardees)
+        return parties.size
+    }
+
     /** Met l'inventaire en cours de côté (dossier archives/) et repart à zéro. */
     @Synchronized
     fun archiver() {

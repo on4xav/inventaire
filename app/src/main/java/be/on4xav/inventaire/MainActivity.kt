@@ -1441,6 +1441,11 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 synchroEnCours = false
                 etatSynchro = r.message
+                if (synchro.saisiesArchivees > 0) {
+                    Toast.makeText(this, "Le serveur a démarré un nouvel inventaire : ${synchro.saisiesArchivees} " +
+                        "ancienne(s) saisie(s) retirée(s) de la liste (gardées dans les archives)", Toast.LENGTH_LONG).show()
+                    synchro.saisiesArchivees = 0
+                }
                 // la liste d'emplacements ou un renommage a pu venir du serveur
                 dernierEmplacement = prefs.getString(CLE_DERNIER_EMPL, "").orEmpty()
                 if (page == Page.EMPLACEMENTS) rafraichirEmplacements()

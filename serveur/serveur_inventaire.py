@@ -1407,13 +1407,14 @@ def article(ref):
     ).fetchall() if ref else []
     titre = f"Article {ref}" if ref else "Nouvel article"
     a_recompter = {r["emplacement"] for r in recomptages_ouverts() if r["reference"] == ref}
+    stock_ailleurs = any(v["stock"] != 0 for (r, e), v in stock_actuel(inv["id"]).items() if r == ref) if ref else False
     return render_template_string(
         entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt, prix_vente_txt=prix_vente_txt,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
         svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
         message=request.args.get("ok"),
         stock_art=sorted(({"emplacement": e, **v} for (r, e), v in stock_actuel(inv["id"]).items()
-                          if r == ref and (v["stock"] != 0 or e in a_recompter)),   # emplacements vidés masqués
+                          if r == ref and (v["stock"] != 0 or e in a_recompter or not stock_ailleurs)),  # vidés masqués si stock ailleurs
                          key=lambda x: cle_naturelle(x["emplacement"])) if a else [],
         magasin=reglage("emplacement_caisse"),
         a_recompter=a_recompter,
@@ -2612,7 +2613,7 @@ PAGE_STOCK = """
   {% for l in lignes %}<tr>
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
-   <td>{% for e, q in l.detail %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% endfor %}</td>
+   <td>{% for e, q in l.detail %}<span class="puce" style="margin:2px{{ ';color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : {{ q }}</span>{% endfor %}</td>
    <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
    <td class="n {{ '' if l.transf else 'vide' }}">{{ '%+d'|format(l.transf) if l.transf else "—" }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
@@ -2640,8 +2641,14 @@ def lignes_stock():
     q = (request.args.get("q") or "").strip().lower()
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, categorie, prix FROM articles")}
     groupes = {}
-    for (ref, e), v in stock_actuel(inv["id"]).items():
-        if empl is not None and (e != empl or v["stock"] == 0):  # emplacement vidé (article déplacé) : plus affiché
+    stocks = stock_actuel(inv["id"])
+    ailleurs = {}  # article -> a-t-il du stock (≠ 0) quelque part ?
+    for (ref, e), v in stocks.items():
+        ailleurs[ref] = ailleurs.get(ref, False) or v["stock"] != 0
+    for (ref, e), v in stocks.items():
+        # emplacement vidé : masqué si l'article est ailleurs (déplacé) ; affiché à 0 s'il n'y en a plus nulle part
+        vide_masque = v["stock"] == 0 and ailleurs[ref]
+        if empl is not None and (e != empl or vide_masque):
             continue
         f = fiches.get(ref)
         nom, categorie, prix = (f["nom"], f["categorie"], f["prix"]) if f else ("", "", 0)
@@ -2653,7 +2660,7 @@ def lignes_stock():
                                      "compte": 0, "mouv": 0, "vendu": 0, "transf": 0, "stock": 0, "detail": []})
         for k in ("compte", "mouv", "vendu", "transf", "stock"):
             g[k] += v[k]
-        if v["stock"] != 0:  # emplacement vidé (article déplacé, tout vendu) : plus affiché dans le détail
+        if not vide_masque:
             g["detail"].append((e, v["stock"]))
     lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
     for g in lignes:

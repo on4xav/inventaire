@@ -703,6 +703,7 @@ PAGE = """<!doctype html>
    display:flex;flex-direction:column;gap:6px;max-width:520px}
  form.fiche .deplacer label.coche{display:flex;margin:0;font-weight:500;text-transform:none;letter-spacing:0;color:var(--texte);font-size:15px}
  form.fiche .deplacer input{width:auto;margin:0}
+ .empl-ligne{margin:3px 0;white-space:nowrap} .calcul{font-size:12px;color:var(--gris);margin-left:4px}
  .bloc.alerte-rouge{border-left:6px solid var(--rouge)} .bloc.alerte-orange{border-left:6px solid var(--orange)}
  .bloc-titre{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--bord)}
  .bloc-titre h3{margin:0;font-size:17px}
@@ -2658,14 +2659,16 @@ PAGE_STOCK = """
    <b>{{ recomptages|length }} / {{ bas|length }}</b><span class="lib">à recompter / stock bas</span></div>{% endif %}
  </div>
  <section class="bloc"><div class="bloc-titre"><h3>Stock actuel</h3><span class="compte">{{ lignes|length }}</span>
-  <span class="nom" style="margin-left:auto">Compté dans « {{ inv.nom }} » − ventes ± transferts depuis (un recomptage remplace le comptage précédent)</span></div>
+  <span class="nom" style="margin-left:auto">Par article : Compté − Vendu ± Transferts = Stock. Le détail montre le calcul de chaque emplacement
+   (un recomptage remplace ce qui précède à cet emplacement).</span></div>
   <div class="defile"><table>
   <tr><th>Article</th><th>Catégorie</th><th>{{ 'Emplacement' if empl is not none else 'Détail par emplacement' }}</th>
    <th class="n">Compté</th><th class="n">Vendu</th><th class="n">Transferts</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
   {% for l in lignes %}<tr>
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
-   <td>{% for e, q in l.detail %}<span class="puce" style="margin:2px{{ ';color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : {{ q }}</span>{% endfor %}</td>
+   <td>{% for e, q, v in l.detail %}<div class="empl-ligne"><span class="puce" style="{{ 'color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : <b>{{ q }}</b></span>
+     {% if v.vendu or v.transf or v.depuis %}<span class="calcul">{% if v.depuis %}↻ recompté le {{ v.depuis[8:10] }}/{{ v.depuis[5:7] }} {{ v.depuis[11:16] }} : {% endif %}compté {{ v.compte }}{% if v.vendu %} − vendu {{ -v.vendu }}{% endif %}{% if v.transf %} {{ '+' if v.transf > 0 else '−' }} transféré {{ v.transf|abs }}{% endif %}</span>{% endif %}</div>{% endfor %}</td>
    <td class="n">{{ l.compte }}</td><td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
    <td class="n {{ '' if l.transf else 'vide' }}">{{ '%+d'|format(l.transf) if l.transf else "—" }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
@@ -2713,7 +2716,7 @@ def lignes_stock():
         for k in ("compte", "mouv", "vendu", "transf", "stock"):
             g[k] += v[k]
         if not vide_masque:
-            g["detail"].append((e, v["stock"]))
+            g["detail"].append((e, v["stock"], v))
     lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
     for g in lignes:
         g["valeur"] = g["stock"] * g["prix"] if g["stock"] > 0 else 0
@@ -2880,7 +2883,7 @@ def stock_csv():
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     w.writerow(["reference", "nom", "categorie", "emplacement", "compte", "vendu", "stock", "prix_achat", "valeur"])
     for l in lignes:
-        for e, s in l["detail"]:
+        for e, s, _ in l["detail"]:
             w.writerow([l["reference"], l["nom"], l["categorie"], e, "", "", s, nombre_csv(l["prix"]) if l["prix"] else "",
                         nombre_csv(s * l["prix"]) if l["prix"] and s > 0 else ""])
         w.writerow([l["reference"], l["nom"], l["categorie"], "TOTAL", l["compte"], -l["vendu"], l["stock"],

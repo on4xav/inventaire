@@ -427,6 +427,7 @@ def menu(actif):
     """Barre de boutons commune à toutes les pages."""
     entrees = [("demarrage", "/", "🏠", "Accueil"), ("caisse", "/caisse", "🛒", "Caisse"),
                ("accueil", "/inventaire", "📦", "Inventaire"), ("stock", "/stock", "📊", "Stock"),
+               ("transfert", "/transfert", "🔁", "Transfert"),
                ("articles", "/articles", "🏷️", "Articles"),
                ("categories", "/categories", "🗂️", "Catégories"),
                ("emplacements", "/emplacements", "📍", "Emplacements"), ("maj", "/maj", "🔄", "Mise à jour"),
@@ -690,6 +691,8 @@ PAGE = """<!doctype html>
  /* ---- blocs et tableaux ---- */
  .bloc{background:#fff;border-radius:14px;box-shadow:var(--ombre);margin-bottom:22px;overflow:hidden}
  .form-transfert{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
+ .form-transfert.grand select,.form-transfert.grand input{font-size:17px;min-height:46px}
+ .tr-dispo{padding:0 18px 16px;font-size:15.5px;min-height:20px}
  .form-transfert label{font-weight:700;font-size:13px;color:var(--gris)}
  .form-transfert select,.form-transfert input{margin-top:4px;min-height:40px}
  .deplacer{background:#fff8e6;border:1px solid #f0d48a;border-radius:10px;padding:10px 14px;margin:8px 0 4px;
@@ -1250,7 +1253,7 @@ PAGE_ARTICLE = """
     <input type="hidden" name="retour" value="/article/{{ a.reference }}"><button class="petit">🔢 Demander un recomptage</button></form>{% endif %}</td></tr>
  {% else %}<tr><td colspan="6" class="rien">Aucun stock pour cet article (pas encore compté, ou tout vendu / déplacé).</td></tr>{% endfor %}
  </table>
- <p class="nom"><a class="lien" href="/stock?transfert={{ a.reference|urlencode }}#transfert">🔁 Transférer vers le magasin</a></p>{% endif %}
+ <p class="nom"><a class="lien" href="/transfert?ref={{ a.reference|urlencode }}">🔁 Transférer vers le magasin</a></p>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
  {% for s in saisies %}<tr><td>{{ s.date }}{% if s.recomptage > 0 %} <span class="puce">🔢 recomptage</span>{% elif s.recomptage < 0 %} <span class="puce">↻ remplace l'ancien comptage</span>{% endif %}</td><td>{{ s.emplacement }}</td>
@@ -2350,7 +2353,7 @@ def stock_transfert():
                        recompter=bool(db().execute("SELECT 1 FROM recomptages WHERE reference = ? AND emplacement = ? "
                                                    "AND statut = 'ouvert'", (ref, destination)).fetchone())), \
             (200 if ok else 400)
-    return redirect(url_for("stock", **({"ok": message} if ok else {"err": message})))
+    return redirect(url_for("page_transfert", **({"ok": message} if ok else {"err": message, "ref": ref})))
 
 
 @app.get("/api/stock/<path:ref>")
@@ -2533,8 +2536,8 @@ PAGE_STOCK = """
    <td>📍 {{ r.emplacement or "—" }}</td><td class="nom">{{ r.motif }}</td>
    <td class="nom">{{ r.demande[8:10] }}/{{ r.demande[5:7] }} {{ r.demande[11:16] }}</td>
    <td class="n"><b style="color:{{ 'var(--rouge)' if r.stock < 0 else 'inherit' }}">{{ r.stock }}</b></td>
-   <td style="white-space:nowrap">{% if r.emplacement == magasin %}<button class="petit" type="button"
-      onclick="ouvrirTransfert('{{ r.reference|e }}')">🔁 Transférer</button>{% endif %}
+   <td style="white-space:nowrap">{% if r.emplacement == magasin %}<a class="petit" style="text-decoration:none"
+      href="/transfert?ref={{ r.reference|urlencode }}">🔁 Transférer</a>{% endif %}
     <form method="post" action="/recomptage/{{ r.id }}/annuler" style="display:inline"
       onsubmit="return confirm('Retirer cette demande de recomptage ?');"><button class="petit rouge">Retirer</button></form></td></tr>{% endfor %}
   </table></section>{% endif %}
@@ -2546,43 +2549,8 @@ PAGE_STOCK = """
     {% if b.nom %}<div class="nom">{{ b.nom }}</div>{% endif %}</td>
    <td class="n"><b style="color:var(--{{ 'rouge' if b.stock <= 0 else 'orange' }})">{{ b.stock }}</b></td><td class="n">{{ b.stock_min }}</td>
    <td>{% for e, q in b.ailleurs %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% else %}<span class="nom">nulle part</span>{% endfor %}</td>
-   <td>{% if b.ailleurs %}<button class="petit" type="button" onclick="ouvrirTransfert('{{ b.reference|e }}')">🔁 Transférer</button>{% endif %}</td></tr>{% endfor %}
+   <td>{% if b.ailleurs %}<a class="petit" style="text-decoration:none" href="/transfert?ref={{ b.reference|urlencode }}">🔁 Transférer</a>{% endif %}</td></tr>{% endfor %}
   </table></section>{% endif %}
- <section class="bloc" id="transfert"><div class="bloc-titre"><h3>🔁 Transfert vers le magasin</h3></div>
-  <form method="post" action="/stock/transfert" class="form-transfert">
-   <label>Article<br><input class="recherche" name="reference" id="tr-ref" list="tr-articles" required
-     placeholder="Référence" style="min-width:160px" autocomplete="off"></label>
-   <datalist id="tr-articles">{% for r, n in refs %}<option value="{{ r }}">{{ n }}</option>{% endfor %}</datalist>
-   <label>Depuis<br><select name="source" id="tr-source" required>
-    {% for e in emplacements if e != magasin %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}</option>{% endfor %}</select></label>
-   <label>Vers<br><select name="destination">
-    {% for e in emplacements %}<option value="{{ e }}" {% if e == magasin %}selected{% endif %}>{{ e or "(sans emplacement)" }}{{ " (caisse)" if e == magasin else "" }}</option>{% endfor %}</select></label>
-   <label>Pièces<br><input name="quantite" type="number" min="1" value="1" required style="width:90px" class="recherche"></label>
-   <button class="petit plein">Transférer</button>
-   <span class="nom" id="tr-info"></span>
-  </form>
-  {% if not magasin %}<p class="nom" style="padding:0 18px 14px">⚠ L'emplacement du magasin (caisse) n'est pas défini : <a class="lien" href="/maintenance">Maintenance</a>.</p>{% endif %}
- </section>
- <script>
- function ouvrirTransfert(ref) {
-   document.getElementById('tr-ref').value = ref; infoTransfert();
-   document.getElementById('transfert').scrollIntoView({behavior: 'smooth'});
- }
- async function infoTransfert() {
-   const ref = document.getElementById('tr-ref').value.trim(), info = document.getElementById('tr-info');
-   info.textContent = '';
-   if (!ref) return;
-   try {
-     const d = await (await fetch('/api/stock/' + encodeURIComponent(ref))).json();
-     if (!d.ok) { info.textContent = 'Article inconnu'; return; }
-     const dispo = d.stocks.filter(s => s.emplacement !== d.magasin && s.stock > 0);
-     info.textContent = dispo.length ? 'Disponible : ' + dispo.map(s => (s.emplacement || '—') + ' ' + s.stock).join(' · ') : 'Pas de stock ailleurs qu’au magasin';
-     if (dispo.length) document.getElementById('tr-source').value = dispo.sort((a, b) => b.stock - a.stock)[0].emplacement;
-   } catch (e) {}
- }
- document.getElementById('tr-ref').addEventListener('change', infoTransfert);
- { const r = new URLSearchParams(location.search).get('transfert'); if (r) ouvrirTransfert(r); }
- </script>
  <div class="outils">
   <form class="filtre" method="get">
    <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Article (référence, nom)">
@@ -2669,6 +2637,102 @@ def lignes_stock():
     return inv, empl, cat, q, lignes
 
 
+def articles_stock_bas(stocks, magasin, fiches):
+    """Articles dont le stock au magasin est au minimum ou en dessous, avec le stock disponible ailleurs."""
+    bas = []
+    if magasin:
+        for ref, f in fiches.items():
+            s = stocks.get((ref, magasin), {}).get("stock", 0)
+            if f["stock_min"] and s <= f["stock_min"]:
+                ailleurs = sorted(((e, v["stock"]) for (r, e), v in stocks.items()
+                                   if r == ref and e != magasin and v["stock"] > 0), key=lambda x: cle_naturelle(x[0]))
+                bas.append({"reference": ref, "nom": f["nom"], "stock": s, "stock_min": f["stock_min"],
+                            "ailleurs": ailleurs})
+        bas.sort(key=lambda b: cle_naturelle(b["reference"]))
+    return bas
+
+
+PAGE_TRANSFERT = """
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ {% if not magasin %}<div class="erreur">⚠ L'emplacement du magasin (caisse) n'est pas défini :
+  <a class="lien" href="/maintenance">le définir dans Maintenance</a>.</div>{% endif %}
+ <section class="bloc" id="transfert"><div class="bloc-titre"><h3>🔁 Transférer des pièces</h3>
+  <span class="nom" style="margin-left:auto">Par défaut vers le magasin « {{ magasin or '—' }} »</span></div>
+  <form method="post" action="/stock/transfert" class="form-transfert grand">
+   <label>Article<br><input class="recherche" name="reference" id="tr-ref" list="tr-articles" required value="{{ ref }}"
+     placeholder="Référence" style="min-width:200px" autocomplete="off" {% if not ref %}autofocus{% endif %}></label>
+   <datalist id="tr-articles">{% for r, n in refs %}<option value="{{ r }}">{{ n }}</option>{% endfor %}</datalist>
+   <label>Depuis<br><select name="source" id="tr-source" required>
+    {% for e in emplacements if e != magasin %}<option value="{{ e }}">{{ e or "(sans emplacement)" }}</option>{% endfor %}</select></label>
+   <label>Vers<br><select name="destination">
+    {% for e in emplacements %}<option value="{{ e }}" {% if e == magasin %}selected{% endif %}>{{ e or "(sans emplacement)" }}{{ " (magasin)" if e == magasin else "" }}</option>{% endfor %}</select></label>
+   <label>Pièces<br><input name="quantite" id="tr-q" type="number" min="1" value="1" required style="width:100px" class="recherche"></label>
+   <button class="gros" style="margin:0">✔ Transférer</button>
+  </form>
+  <div class="tr-dispo" id="tr-info"></div>
+ </section>
+ {% if bas %}<section class="bloc alerte-orange"><div class="bloc-titre"><h3>📉 À réapprovisionner au magasin</h3>
+  <span class="compte">{{ bas|length }}</span>
+  <span class="nom" style="margin-left:auto">Stock du magasin au minimum ou en dessous</span></div>
+  <table><tr><th>Article</th><th class="n">Magasin</th><th class="n">Minimum</th><th>Disponible ailleurs</th><th></th></tr>
+  {% for b in bas %}<tr><td class="ref"><a class="lien ref-code" href="/article/{{ b.reference }}">{{ b.reference }}</a>
+    {% if b.nom %}<div class="nom">{{ b.nom }}</div>{% endif %}</td>
+   <td class="n"><b style="color:var(--{{ 'rouge' if b.stock <= 0 else 'orange' }})">{{ b.stock }}</b></td><td class="n">{{ b.stock_min }}</td>
+   <td>{% for e, q in b.ailleurs %}<span class="puce" style="margin:2px">📍 {{ e or "—" }} : {{ q }}</span>{% else %}<span class="nom">nulle part</span>{% endfor %}</td>
+   <td>{% if b.ailleurs %}<button class="petit" type="button" onclick="choisir('{{ b.reference|e }}', {{ [b.stock_min - b.stock + 1, 1]|max }})">🔁 Préparer</button>{% endif %}</td></tr>{% endfor %}
+  </table></section>{% endif %}
+ <section class="bloc"><div class="bloc-titre"><h3>Derniers transferts</h3><span class="compte">{{ transferts|length }}</span></div>
+  <div class="defile"><table>
+  <tr><th>Date</th><th>Article</th><th>Depuis</th><th>Vers</th><th class="n">Pièces</th></tr>
+  {% for t in transferts %}<tr><td class="nom">{{ t.date[8:10] }}/{{ t.date[5:7] }} {{ t.date[11:16] }}</td>
+   <td><a class="lien ref-code" href="/article/{{ t.reference }}">{{ t.reference }}</a></td>
+   <td>📍 {{ t.emplacement or "—" }}</td><td>📍 {{ t.autre or "—" }}</td><td class="n"><b>{{ -t.quantite }}</b></td></tr>
+  {% else %}<tr><td colspan="5" class="rien">Aucun transfert depuis le début de l'inventaire</td></tr>{% endfor %}
+  </table></div></section>
+ <script>
+ const MAGASIN = {{ magasin|tojson }};
+ function choisir(ref, q) {
+   document.getElementById('tr-ref').value = ref; if (q) document.getElementById('tr-q').value = q;
+   infoTransfert(); window.scrollTo({top: 0, behavior: 'smooth'});
+ }
+ async function infoTransfert() {
+   const ref = document.getElementById('tr-ref').value.trim(), info = document.getElementById('tr-info');
+   info.textContent = '';
+   if (!ref) return;
+   try {
+     const d = await (await fetch('/api/stock/' + encodeURIComponent(ref))).json();
+     if (!d.ok) { info.textContent = '✖ Article inconnu'; return; }
+     const ici = (d.stocks.find(s => s.emplacement === MAGASIN) || {stock: 0}).stock;
+     const dispo = d.stocks.filter(s => s.emplacement !== MAGASIN && s.stock > 0).sort((a, b) => b.stock - a.stock);
+     info.innerHTML = '<b>' + d.reference + '</b> ' + (d.nom || '') + ' — au magasin : <b>' + ici + '</b> · ' +
+       (dispo.length ? 'disponible : ' + dispo.map(s => '📍 ' + (s.emplacement || '—') + ' <b>' + s.stock + '</b>').join(' · ')
+                     : 'pas de stock ailleurs qu’au magasin');
+     if (dispo.length) document.getElementById('tr-source').value = dispo[0].emplacement;
+   } catch (e) {}
+ }
+ document.getElementById('tr-ref').addEventListener('change', infoTransfert);
+ if (document.getElementById('tr-ref').value) infoTransfert();
+ </script>
+</main></body></html>"""
+
+
+@app.get("/transfert")
+def page_transfert():
+    inv = inventaire_actif()
+    magasin = reglage("emplacement_caisse")
+    stocks = stock_actuel(inv["id"])
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, stock_min FROM articles")}
+    emplacements = sorted({e for (_, e) in stocks} | set(liste_emplacements()), key=cle_naturelle)
+    transferts = db().execute("SELECT * FROM mouvements WHERE inventaire = ? AND type = 'transfert' AND quantite < 0 "
+                              "ORDER BY id DESC LIMIT 50", (inv["id"],)).fetchall()
+    return render_template_string(
+        entete("Transfert vers le magasin", "transfert") + PAGE_TRANSFERT, magasin=magasin, emplacements=emplacements,
+        refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
+        bas=articles_stock_bas(stocks, magasin, fiches), transferts=transferts, ref=request.args.get("ref", ""),
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
+    )
+
+
 @app.get("/stock")
 def stock():
     inv, empl, cat, q, lignes = lignes_stock()
@@ -2686,16 +2750,7 @@ def stock():
         d["nom"] = fiches[r["reference"]]["nom"] if r["reference"] in fiches else ""
         d["stock"] = stocks.get((r["reference"], r["emplacement"]), {}).get("stock", 0)
         recomptages.append(d)
-    bas = []
-    if magasin:
-        for ref, f in fiches.items():
-            s = stocks.get((ref, magasin), {}).get("stock", 0)
-            if f["stock_min"] and s <= f["stock_min"]:
-                ailleurs = sorted(((e, v["stock"]) for (r, e), v in stocks.items()
-                                   if r == ref and e != magasin and v["stock"] > 0), key=lambda x: cle_naturelle(x[0]))
-                bas.append({"reference": ref, "nom": f["nom"], "stock": s, "stock_min": f["stock_min"],
-                            "ailleurs": ailleurs})
-        bas.sort(key=lambda b: cle_naturelle(b["reference"]))
+    bas = articles_stock_bas(stocks, magasin, fiches)
     return render_template_string(
         entete("Stock", "stock") + PAGE_STOCK, lignes=lignes, empl=empl, cat=cat, q=q, inv=inv, t=t,
         emplacements=emplacements, categories=liste_categories(), mouvements=mouvements, euros=euros,

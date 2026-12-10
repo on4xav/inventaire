@@ -55,6 +55,7 @@ class Synchro(
                             .put("unite", it.unite)
                             .put("par_carton", it.parCarton)
                             .put("cartons_par_gros", it.cartonsParGros)
+                            .put("par_palette", it.parPalette)
                             .put("categorie", it.categorie)
                             .put("prix", it.prix)
                             .put("recomptage", it.recomptage)
@@ -151,6 +152,7 @@ class Synchro(
                 a.optString("reference") to Fiche(
                     parCarton = a.optInt("par_carton"),
                     cartonsParGros = a.optInt("cartons_par_gros"),
+                    parPalette = a.optInt("par_palette"),
                     categorie = a.optString("categorie"),
                     prix = a.optDouble("prix", 0.0),
                     nom = a.optString("nom"),

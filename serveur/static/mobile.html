@@ -126,6 +126,7 @@ input.champ:focus{outline:none;border-color:var(--bleu)}
     <button id="plus">+</button>
    </div>
    <div class="equiv" id="equiv"></div>
+   <div class="petit-champ cache" id="zone-pp"><span id="lib-pp">Cartons par palette :</span> <input id="par-palette" type="number" inputmode="numeric" min="1"></div>
    <div class="petit-champ cache" id="zone-pc">Pièces par carton : <input id="par-carton" type="number" inputmode="numeric" min="1"></div>
    <div class="petit-champ cache" id="zone-pg">Cartons par gros carton : <input id="par-gros" type="number" inputmode="numeric" min="1"></div>
    <button class="btn" id="btn-photo" style="width:100%;margin-top:8px">📷 Ajouter une photo</button>
@@ -339,28 +340,33 @@ function preparerQuantite() {
   const f = fiche(ref) || {};
   $("recap").innerHTML = `📍 ${echapper(empl || "sans emplacement")}<br><b>${echapper(ref)}</b>${f.nom ? " — " + echapper(f.nom) : (fiche(ref) ? "" : " <small style='color:var(--orange)'>(nouvel article)</small>")}`;
   $("par-carton").value = f.par_carton || ""; $("par-gros").value = f.cartons_par_gros || "";
+  $("par-palette").value = f.par_palette || "";
   unite = "piece"; $("quantite").value = 1; photo = null;
   $("apercu").classList.add("cache"); $("btn-photo").textContent = "📷 Ajouter une photo";
   dessinerUnites();
 }
 function dessinerUnites() {
-  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0;
-  const choix = [["gros", "Gros carton"], ["carton", "Carton"], ["piece", "Pièce"]];
+  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0, pp = +$("par-palette").value || 0;
+  const choix = [["palette", "Palette"], ["gros", "Gros ctn"], ["carton", "Carton"], ["piece", "Pièce"]];
   $("unites").innerHTML = choix.map(([u, l]) => `<button data-u="${u}" class="${u === unite ? "actif" : ""}">${l}</button>`).join("");
   $("zone-pc").classList.toggle("cache", unite === "piece");
-  $("zone-pg").classList.toggle("cache", unite !== "gros");
+  $("zone-pg").classList.toggle("cache", unite !== "gros" && unite !== "palette");
+  $("par-gros").placeholder = unite === "palette" ? "aucun" : "";
+  $("zone-pp").classList.toggle("cache", unite !== "palette");
+  $("lib-pp").textContent = pg > 0 ? "Gros cartons par palette :" : "Cartons par palette :";
   const q = +$("quantite").value || 0;
-  const pieces = unite === "gros" ? q * pg * pc : unite === "carton" ? q * pc : q;
+  const pieces = unite === "palette" ? q * pp * (pg || 1) * pc : unite === "gros" ? q * pg * pc : unite === "carton" ? q * pc : q;
   $("equiv").textContent = unite === "piece" ? "" : (pieces ? `= ${pieces} pièce(s)` : "Indiquez le conditionnement");
-  $("t3v").textContent = q + (unite === "piece" ? " pc" : unite === "carton" ? " ctn" : " gros");
+  $("t3v").textContent = q + (unite === "piece" ? " pc" : unite === "carton" ? " ctn" : unite === "palette" ? " pal." : " gros");
 }
 $("unites").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; unite = b.dataset.u; dessinerUnites(); });
-["par-carton", "par-gros", "quantite"].forEach(id => $(id).addEventListener("input", dessinerUnites));
+["par-carton", "par-gros", "par-palette", "quantite"].forEach(id => $(id).addEventListener("input", dessinerUnites));
 $("moins").addEventListener("click", () => { $("quantite").value = Math.max(0, (+$("quantite").value || 0) - 1); dessinerUnites(); });
 $("plus").addEventListener("click", () => { $("quantite").value = (+$("quantite").value || 0) + 1; dessinerUnites(); });
 $("quantite").addEventListener("focus", () => $("quantite").select());
 
-function piecesDe(s) { return s.unite === "gros" ? s.quantite * s.cartons_par_gros * s.par_carton
+function piecesDe(s) { return s.unite === "palette" ? s.quantite * s.par_palette * (s.cartons_par_gros || 1) * s.par_carton
+                              : s.unite === "gros" ? s.quantite * s.cartons_par_gros * s.par_carton
                               : s.unite === "carton" ? s.quantite * s.par_carton : s.quantite; }
 
 function fenetre(html) { $("toast").classList.remove("visible"); $("fenetre").innerHTML = html; $("voile").classList.add("ouvert"); }
@@ -370,12 +376,14 @@ $("voile").addEventListener("click", e => { if (e.target.id === "voile") fermer(
 async function valider(choix) {
   const q = parseInt($("quantite").value, 10);
   if (!(q >= 0)) { toast("Quantité invalide"); return; }
-  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0;
+  const pc = +$("par-carton").value || 0, pg = +$("par-gros").value || 0, pp = +$("par-palette").value || 0;
   if (unite !== "piece" && !pc) { toast("Indiquez le nombre de pièces par carton"); return; }
+  if (unite === "palette" && !pp) { toast("Indiquez le nombre de colis par palette"); return; }
   if (unite === "gros" && !pg) { toast("Indiquez le nombre de cartons par gros carton"); return; }
   const f = fiche(ref) || {};
   const s = {id: nouvelId(), date: maintenant(), reference: ref, quantite: q, source: "web", emplacement: empl,
-             unite, par_carton: pc, cartons_par_gros: pg, categorie: f.categorie || "", prix: f.prix || 0,
+             unite, par_carton: pc, cartons_par_gros: (unite === "gros" || unite === "palette") ? pg : 0,
+             par_palette: unite === "palette" ? pp : 0, categorie: f.categorie || "", prix: f.prix || 0,
              sous_pieces: null, recomptage: recomptage ? recomptage.id : 0};
   const deja = (D.comptes || {})[ref + SEP + empl];
   const enAttenteIci = enAttente.filter(x => x.reference.toLowerCase() === ref.toLowerCase() && x.emplacement === empl);
@@ -489,7 +497,7 @@ function dessinerListe() {
   const l = [...mesSaisies].reverse();
   $("resume-liste").textContent = `${l.length} saisie(s) sur cet appareil` + (enAttente.length ? ` · ${enAttente.length} pas encore envoyée(s)` : "");
   $("liste").innerHTML = l.map(s => `<div class="liste-saisie"><div class="txt"><b>${echapper(s.reference)}</b> — ${piecesDe(s)} pc
-      ${s.unite !== "piece" ? `<small>${s.quantite} ${s.unite === "gros" ? "gros carton(s)" : "carton(s)"}</small>` : ""}
+      ${s.unite !== "piece" ? `<small>${s.quantite} ${s.unite === "palette" ? "palette(s)" : s.unite === "gros" ? "gros carton(s)" : "carton(s)"}</small>` : ""}
       <small>📍 ${echapper(s.emplacement || "—")} · ${s.date.slice(8, 10)}/${s.date.slice(5, 7)} ${s.date.slice(11, 16)}
       ${s.recomptage > 0 ? " · 🔢 recomptage" : s.recomptage < 0 ? " · ↻ remplace" : ""}${enAttente.some(x => x.id === s.id) ? " · ⏳ à envoyer" : ""}</small></div>
       <button class="btn" data-mod="${s.id}">✎</button><button class="btn rouge" data-sup="${s.id}">🗑</button></div>`).join("")
@@ -512,7 +520,7 @@ $("liste").addEventListener("click", e => {
   }
   if (mod) {
     const id = mod.dataset.mod, s = mesSaisies.find(x => x.id === id);
-    fenetre(`<h3>Corriger ${echapper(s.reference)}</h3><p>📍 ${echapper(s.emplacement || "—")} — quantité en ${s.unite === "gros" ? "gros cartons" : s.unite === "carton" ? "cartons" : "pièces"} :</p>
+    fenetre(`<h3>Corriger ${echapper(s.reference)}</h3><p>📍 ${echapper(s.emplacement || "—")} — quantité en ${s.unite === "palette" ? "palettes" : s.unite === "gros" ? "gros cartons" : s.unite === "carton" ? "cartons" : "pièces"} :</p>
       <div class="compteur"><button id="f-m">−</button><input id="f-q" type="number" inputmode="numeric" value="${s.quantite}"><button id="f-p">+</button></div>
       <button class="btn vert" id="f-ok">✔ Enregistrer</button><button class="btn" id="f-non">Annuler</button>`);
     $("f-m").onclick = () => $("f-q").value = Math.max(0, (+$("f-q").value || 0) - 1);

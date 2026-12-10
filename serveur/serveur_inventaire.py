@@ -118,11 +118,15 @@ def url_photo_article(nom):
 ID_VALIDE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 # Quantités converties en pièces :
+#   palette = quantite × par_palette × (cartons_par_gros, ou 1 pour une palette de cartons) × par_carton
 #   gros carton = quantite × cartons_par_gros × par_carton ; carton = quantite × par_carton
+PALETTES = "SUM(CASE WHEN unite = 'palette' THEN quantite ELSE 0 END)"
 GROS = "SUM(CASE WHEN unite = 'gros' THEN quantite ELSE 0 END)"
 CARTONS = "SUM(CASE WHEN unite = 'carton' THEN quantite ELSE 0 END)"
-VRAC = "SUM(CASE WHEN unite IN ('gros', 'carton') THEN 0 ELSE quantite END)"
-PIECES_LIGNE = ("CASE WHEN unite = 'gros' THEN quantite * cartons_par_gros * par_carton "
+VRAC = "SUM(CASE WHEN unite IN ('palette', 'gros', 'carton') THEN 0 ELSE quantite END)"
+PIECES_LIGNE = ("CASE WHEN unite = 'palette' THEN quantite * par_palette * "
+                "(CASE WHEN cartons_par_gros > 0 THEN cartons_par_gros ELSE 1 END) * par_carton "
+                "WHEN unite = 'gros' THEN quantite * cartons_par_gros * par_carton "
                 "WHEN unite = 'carton' THEN quantite * par_carton ELSE quantite END")
 PIECES = f"SUM({PIECES_LIGNE})"
 # Valorisation : pièces × prix unitaire (par pièce)
@@ -301,6 +305,11 @@ def initialiser():
         c.execute("ALTER TABLE articles ADD COLUMN stock_min INTEGER NOT NULL DEFAULT 0")
     if "recomptage" not in [r[1] for r in c.execute("PRAGMA table_info(saisies)")]:
         c.execute("ALTER TABLE saisies ADD COLUMN recomptage INTEGER NOT NULL DEFAULT 0")
+    # Palettes : colis par palette (gros cartons s'il y en a, sinon cartons)
+    if "par_palette" not in [r[1] for r in c.execute("PRAGMA table_info(saisies)")]:
+        c.execute("ALTER TABLE saisies ADD COLUMN par_palette INTEGER NOT NULL DEFAULT 0")
+    if "par_palette" not in [r[1] for r in c.execute("PRAGMA table_info(articles)")]:
+        c.execute("ALTER TABLE articles ADD COLUMN par_palette INTEGER NOT NULL DEFAULT 0")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -494,7 +503,8 @@ def recevoir():
             ident = str(s["id"])
             ref = str(s["reference"]).strip()
             qte = int(s["quantite"])
-            unite = s.get("unite") if s.get("unite") in ("gros", "carton") else "piece"
+            unite = s.get("unite") if s.get("unite") in ("palette", "gros", "carton") else "piece"
+            par_palette = int(s.get("par_palette") or 0)
             par_carton = int(s.get("par_carton") or 0)
             par_gros = int(s.get("cartons_par_gros") or 0)
             sp = s.get("sous_pieces")
@@ -509,35 +519,36 @@ def recevoir():
         # Même id renvoyé = même saisie : comptée une seule fois, mise à jour si elle a été corrigée
         cur = db().execute(
             "INSERT INTO saisies (id, inventaire, date, recu, reference, quantite, source, appareil, emplacement, "
-            "unite, par_carton, sous_pieces, cartons_par_gros, categorie, prix, recomptage) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "unite, par_carton, sous_pieces, cartons_par_gros, categorie, prix, recomptage, par_palette) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET reference = excluded.reference, quantite = excluded.quantite, "
             "emplacement = excluded.emplacement, unite = excluded.unite, par_carton = excluded.par_carton, "
             "sous_pieces = excluded.sous_pieces, cartons_par_gros = excluded.cartons_par_gros, "
-            "categorie = excluded.categorie, prix = excluded.prix, recomptage = excluded.recomptage",
+            "categorie = excluded.categorie, prix = excluded.prix, recomptage = excluded.recomptage, "
+            "par_palette = excluded.par_palette",
             (ident, inv["id"], str(s.get("date", recu)), recu, ref, qte, str(s.get("source", "")), appareil,
              str(s.get("emplacement", "")).strip()[:60], unite, par_carton, sous_pieces, par_gros, categorie, prix,
-             recomptage),
+             recomptage, par_palette),
         )
         n += cur.rowcount
         if recomptage > 0:  # la demande de recomptage est satisfaite
             db().execute("UPDATE recomptages SET statut = 'fait', fait = ? WHERE id = ? AND statut = 'ouvert'",
                          (recu, recomptage))
-        maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros)
+        maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros, par_palette)
         if categorie:
             db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
     db().commit()
     return jsonify(ok=True, recues=n)
 
 
-def maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros):
+def maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros, par_palette=0):
     """La fiche suit ce que le téléphone envoie (catégorie, prix, conditionnement connu)."""
     a = db().execute("SELECT * FROM articles WHERE reference = ?", (ref,)).fetchone()
     maintenant_ms = int(time.time() * 1000)
     if a is None:
         db().execute(
-            "INSERT INTO articles (reference, categorie, prix, par_carton, cartons_par_gros, modifie) "
-            "VALUES (?, ?, ?, ?, ?, ?)", (ref, categorie, prix, par_carton, par_gros, maintenant_ms)
+            "INSERT INTO articles (reference, categorie, prix, par_carton, cartons_par_gros, par_palette, modifie) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)", (ref, categorie, prix, par_carton, par_gros, par_palette, maintenant_ms)
         )
         return
     nouveau = {  # vide / 0 envoyé par un téléphone pas encore synchronisé : on garde la fiche
@@ -545,13 +556,14 @@ def maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros):
         "prix": prix or a["prix"],
         "par_carton": par_carton or a["par_carton"],
         "cartons_par_gros": par_gros or a["cartons_par_gros"],
+        "par_palette": par_palette or a["par_palette"],
     }
     if any(a[k] != v for k, v in nouveau.items()):
         db().execute(
-            "UPDATE articles SET categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, modifie = ? "
-            "WHERE reference = ?",
+            "UPDATE articles SET categorie = ?, prix = ?, par_carton = ?, cartons_par_gros = ?, par_palette = ?, "
+            "modifie = ? WHERE reference = ?",
             (nouveau["categorie"], nouveau["prix"], nouveau["par_carton"], nouveau["cartons_par_gros"],
-             maintenant_ms, ref),
+             nouveau["par_palette"], maintenant_ms, ref),
         )
 
 
@@ -852,7 +864,7 @@ PAGE = """<!doctype html>
    <tr><th>Heure</th><th>Article</th><th>Emplacement</th><th class="n">Quantité</th><th>Téléphone</th>{% if avec_photo %}<th></th>{% endif %}</tr>
    {% for s in dernieres %}<tr><td class="nom">{{ s.date[11:16] }}</td><td class="code">{{ s.reference }}</td>
     <td>{% if s.emplacement %}<span class="puce">📍 {{ s.emplacement }}</span>{% else %}<span class="vide">—</span>{% endif %}</td>
-    <td class="n qte">{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% if s.sous_pieces is not none %} + {{ s.sous_pieces }} s-p{% endif %}{% endif %}</td>
+    <td class="n qte">{% if s.unite == 'palette' %}{{ s.quantite }} pal. × {{ s.par_palette }}{% if s.cartons_par_gros %} × {{ s.cartons_par_gros }}{% endif %} × {{ s.par_carton }}{% elif s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% if s.sous_pieces is not none %} + {{ s.sous_pieces }} s-p{% endif %}{% endif %}</td>
     <td class="nom">{{ s.appareil }}</td>
     {% if avec_photo %}<td>{% if s.id in avec_photo %}<a href="{{ url_for('voir_photo', ident=s.id) }}" target="_blank">📷</a>{% endif %}</td>{% endif %}</tr>
    {% else %}<tr><td colspan="6" class="rien">En attente des premières saisies…</td></tr>{% endfor %}
@@ -860,13 +872,14 @@ PAGE = """<!doctype html>
  </div>
   <section class="bloc"><div class="bloc-titre"><h3>Totaux par référence</h3><span class="compte">{{ totaux|length }}</span></div>
    <div class="defile"><table>
-   <tr>{% if vignettes %}<th>Photo</th>{% endif %}<th>Article</th><th>Catégorie</th><th class="n">Gros ctn</th><th class="n">Cartons</th>
+   <tr>{% if vignettes %}<th>Photo</th>{% endif %}<th>Article</th><th>Catégorie</th><th class="n">Palettes</th><th class="n">Gros ctn</th><th class="n">Cartons</th>
     <th class="n">Vrac</th><th class="n">Total pcs</th><th class="n">Prix</th><th class="n">Valeur</th></tr>
    {% for t in totaux %}<tr>
     {% if vignettes %}<td>{% if vignettes.get(t.reference) %}<a href="{{ vignettes[t.reference] }}" target="_blank"><img class="mini" src="{{ vignettes[t.reference] }}" loading="lazy"></a>{% endif %}</td>{% endif %}
     <td class="ref"><a class="lien ref-code" href="{{ url_for('article', ref=t.reference) }}" title="Modifier la fiche">{{ t.reference }}</a>
      {% if noms.get(t.reference) %}<div class="nom">{{ noms[t.reference] }}</div>{% endif %}</td>
     <td>{% if t.categorie %}<span class="puce">{{ t.categorie }}</span>{% endif %}</td>
+    <td class="n {{ '' if t.palettes else 'vide' }}">{{ t.palettes or "—" }}</td>
     <td class="n {{ '' if t.gros else 'vide' }}">{{ t.gros or "—" }}</td>
     <td class="n {{ '' if t.cartons else 'vide' }}">{{ t.cartons or "—" }}</td>
     <td class="n {{ '' if t.vrac else 'vide' }}">{{ t.vrac or "—" }}</td>
@@ -926,7 +939,7 @@ def accueil():
         params,
     ).fetchone()
     totaux = db().execute(
-        f"SELECT reference, MAX(categorie) categorie, {GROS} gros, {CARTONS} cartons, {VRAC} vrac, {PIECES} total, "
+        f"SELECT reference, MAX(categorie) categorie, {PALETTES} palettes, {GROS} gros, {CARTONS} cartons, {VRAC} vrac, {PIECES} total, "
         f"MAX(prix) prix, {VALEUR} valeur, COUNT(*) nb FROM saisies WHERE {where} "
         "GROUP BY reference ORDER BY reference",
         params,
@@ -1012,16 +1025,16 @@ def export(inv_id, genre):
     sortie = io.StringIO()
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
     if genre == "totaux":
-        w.writerow(["reference", "categorie", "gros_cartons", "cartons", "pieces_vrac", "total_pieces",
+        w.writerow(["reference", "categorie", "palettes", "gros_cartons", "cartons", "pieces_vrac", "total_pieces",
                     "prix_unitaire", "valeur", "nb_saisies"])
         for r in db().execute(
-            f"SELECT reference, MAX(categorie), {GROS}, {CARTONS}, {VRAC}, {PIECES}, MAX(prix), {VALEUR}, COUNT(*) "
-            f"FROM saisies WHERE {where} GROUP BY reference ORDER BY reference", params
+            f"SELECT reference, MAX(categorie), {PALETTES}, {GROS}, {CARTONS}, {VRAC}, {PIECES}, MAX(prix), {VALEUR}, "
+            f"COUNT(*) FROM saisies WHERE {where} GROUP BY reference ORDER BY reference", params
         ):
             l = list(r)
-            w.writerow(l[:6] + [nombre_csv(l[6]) if l[6] else "", nombre_csv(l[7]), l[8]])
+            w.writerow(l[:7] + [nombre_csv(l[7]) if l[7] else "", nombre_csv(l[8]), l[9]])
         t = db().execute(f"SELECT {PIECES}, {VALEUR}, COUNT(*) FROM saisies WHERE {where}", params).fetchone()
-        w.writerow(["", "TOTAL", "", "", "", t[0] or 0, "", nombre_csv(t[1]), t[2]])
+        w.writerow(["", "TOTAL", "", "", "", "", t[0] or 0, "", nombre_csv(t[1]), t[2]])
     elif genre == "categories":
         w.writerow(["categorie", "nb_references", "total_pieces", "valeur", "saisies_sans_prix"])
         for r in db().execute(
@@ -1036,31 +1049,33 @@ def export(inv_id, genre):
         ).fetchone()
         w.writerow(["TOTAL", t[0], t[1] or 0, nombre_csv(t[2]), t[3] or 0])
     elif genre == "emplacements":
-        w.writerow(["emplacement", "reference", "gros_cartons", "cartons", "pieces_vrac", "total_pieces", "valeur"])
+        w.writerow(["emplacement", "reference", "palettes", "gros_cartons", "cartons", "pieces_vrac", "total_pieces",
+                    "valeur"])
         for r in db().execute(
-            f"SELECT emplacement, reference, {GROS}, {CARTONS}, {VRAC}, {PIECES}, {VALEUR} FROM saisies WHERE {where} "
-            "GROUP BY emplacement, reference ORDER BY emplacement, reference", params
+            f"SELECT emplacement, reference, {PALETTES}, {GROS}, {CARTONS}, {VRAC}, {PIECES}, {VALEUR} FROM saisies "
+            f"WHERE {where} GROUP BY emplacement, reference ORDER BY emplacement, reference", params
         ):
             l = list(r)
-            w.writerow(l[:6] + [nombre_csv(l[6])])
+            w.writerow(l[:7] + [nombre_csv(l[7])])
     else:
-        w.writerow(["date", "emplacement", "categorie", "reference", "unite", "quantite", "cartons_par_gros",
+        w.writerow(["date", "emplacement", "categorie", "reference", "unite", "quantite", "colis_par_palette", "cartons_par_gros",
                     "pieces_par_carton", "total_pieces", "sous_pieces", "prix_unitaire", "valeur",
                     "source", "telephone", "recu", "photo"])
         avec_photo = ids_avec_photo()
         for r in db().execute(
             "SELECT date, emplacement, categorie, reference, "
-            "CASE unite WHEN 'gros' THEN 'gros carton' WHEN 'carton' THEN 'carton' ELSE 'pièce' END, "
-            "quantite, CASE WHEN unite = 'gros' THEN cartons_par_gros END, "
-            "CASE WHEN unite IN ('gros', 'carton') THEN par_carton END, "
+            "CASE unite WHEN 'palette' THEN 'palette' WHEN 'gros' THEN 'gros carton' WHEN 'carton' THEN 'carton' "
+            "ELSE 'pièce' END, quantite, CASE WHEN unite = 'palette' THEN par_palette END, "
+            "CASE WHEN unite = 'gros' OR (unite = 'palette' AND cartons_par_gros > 0) THEN cartons_par_gros END, "
+            "CASE WHEN unite IN ('palette', 'gros', 'carton') THEN par_carton END, "
             f"{PIECES_LIGNE}, sous_pieces, prix, ({PIECES_LIGNE}) * prix, "
             f"source, appareil, recu, id FROM saisies WHERE {where} ORDER BY date", params
         ):
             l = list(r)
             ident = l.pop()
-            prix, valeur = l[10], l[11]
-            l[10] = nombre_csv(prix) if prix else ""
-            l[11] = nombre_csv(valeur) if prix else ""
+            prix, valeur = l[11], l[12]
+            l[11] = nombre_csv(prix) if prix else ""
+            l[12] = nombre_csv(valeur) if prix else ""
             w.writerow(l + [nom_photo(r["reference"], ident) if ident in avec_photo else ""])
     suffixe = "" if cat is None else "_" + (cat or "sans_categorie")
     nom = f"{inv['nom']}_{genre}{suffixe}".replace(" ", "_").replace("/", "-").replace('"', "")
@@ -1149,7 +1164,7 @@ PAGE_ARTICLES = """
   <td>{{ a.nom }}</td><td>{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</td>
   <td class="n">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</td>
   <td class="n">{% if a.prix_vente %}<b>{{ euros(a.prix_vente) }}</b>{% else %}<span class="vide">—</span>{% endif %}</td>
-  <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
+  <td>{% if a.par_palette %}{{ a.par_palette }} {{ 'gros ctn' if a.cartons_par_gros else 'ctn' }}/pal. · {% endif %}{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
   <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
  {% else %}<tr><td colspan="10">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
@@ -1178,6 +1193,8 @@ PAGE_ARTICLE = """
   <label>Prix de vente (€) — caisse</label><input name="prix_vente" value="{{ prix_vente_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
+  <label>Colis par palette (gros cartons s'il y en a, sinon cartons)</label>
+  <input name="par_palette" value="{{ a.par_palette or '' }}" inputmode="numeric" placeholder="vide = pas de palette">
   <label>Stock minimum au magasin (pièces) — alerte à la caisse</label>
   <input name="stock_min" value="{{ a.stock_min or '' }}" inputmode="numeric" placeholder="0 = pas d'alerte">
   <label>Emplacement habituel</label>
@@ -1265,7 +1282,7 @@ PAGE_ARTICLE = """
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
  {% for s in saisies %}<tr><td>{{ s.date }}{% if s.recomptage > 0 %} <span class="puce">🔢 recomptage</span>{% elif s.recomptage < 0 %} <span class="puce">↻ remplace l'ancien comptage</span>{% endif %}</td><td>{{ s.emplacement }}</td>
-  <td>{% if s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% endif %}</td>
+  <td>{% if s.unite == 'palette' %}{{ s.quantite }} pal. × {{ s.par_palette }}{% if s.cartons_par_gros %} × {{ s.cartons_par_gros }}{% endif %} × {{ s.par_carton }}{% elif s.unite == 'gros' %}{{ s.quantite }} gros × {{ s.cartons_par_gros }} × {{ s.par_carton }}{% elif s.unite == 'carton' %}{{ s.quantite }} ctn × {{ s.par_carton }}{% else %}{{ s.quantite }} pc{% endif %}</td>
   <td class="n">{{ s.pieces }}</td><td class="n">{% if s.prix %}{{ euros(s.valeur) }}{% endif %}</td><td>{{ s.appareil }}</td></tr>{% endfor %}
  </table>
  <p class="nom">Pour corriger une quantité comptée, faites-le sur le téléphone (appui court sur la ligne) :
@@ -1344,8 +1361,9 @@ def article(ref):
             prix_vente = float((f.get("prix_vente") or "0").replace(",", ".").replace(" ", "") or 0)
             par_carton = int(f.get("par_carton") or 0)
             par_gros = int(f.get("cartons_par_gros") or 0)
+            par_palette = int(f.get("par_palette") or 0)
             stock_min = int(f.get("stock_min") or 0)
-            if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0 or stock_min < 0:
+            if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0 or stock_min < 0 or par_palette < 0:
                 raise ValueError
         except ValueError:
             erreur = "Prix ou conditionnement invalide (exemple de prix : 2,50)."
@@ -1370,16 +1388,18 @@ def article(ref):
             if categorie:
                 db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
             valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), round(prix_vente, 2), par_carton,
-                       par_gros, (f.get("emplacement") or "").strip()[:60], code, stock_min, int(time.time() * 1000))
+                       par_gros, (f.get("emplacement") or "").strip()[:60], code, stock_min, par_palette,
+                       int(time.time() * 1000))
             if ref:
                 db().execute(
                     "UPDATE articles SET nom = ?, categorie = ?, prix = ?, prix_vente = ?, par_carton = ?, "
-                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, stock_min = ?, modifie = ? WHERE reference = ?",
+                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, stock_min = ?, par_palette = ?, modifie = ? "
+                    "WHERE reference = ?",
                     valeurs + (reference,))
             else:
                 db().execute(
                     "INSERT INTO articles (nom, categorie, prix, prix_vente, par_carton, cartons_par_gros, emplacement, "
-                    "code_barre, stock_min, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "code_barre, stock_min, par_palette, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     valeurs + (reference,))
             # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
             db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
@@ -1405,11 +1425,11 @@ def article(ref):
             return redirect(url_for("articles", ok=message))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
                   "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0,
-                  "stock_min": 0}
+                  "stock_min": 0, "par_palette": 0}
     if erreur:  # on réaffiche ce qui a été tapé
         fiche = dict(fiche)
         fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros",
-                                                "code_barre", "stock_min")})
+                                                "code_barre", "stock_min", "par_palette")})
     prix_txt = f.get("prix") if erreur else (nombre_csv(fiche["prix"]) if fiche["prix"] else "")
     prix_vente_txt = f.get("prix_vente") if erreur else (nombre_csv(fiche["prix_vente"]) if fiche["prix_vente"] else "")
     saisies = db().execute(
@@ -1896,7 +1916,7 @@ def api_mobile():
     """Tout ce dont la page /mobile a besoin, en une fois."""
     inv = inventaire_actif()
     articles = [{k: a[k] for k in ("reference", "nom", "categorie", "prix", "par_carton", "cartons_par_gros",
-                                   "code_barre", "emplacement")}
+                                   "par_palette", "code_barre", "emplacement")}
                 for a in db().execute("SELECT * FROM articles ORDER BY reference")]
     comptes = {}
     for r in db().execute(f"SELECT id, reference, emplacement, {PIECES_LIGNE} FROM saisies WHERE inventaire = ?",
@@ -2977,7 +2997,7 @@ PAGE_MAINTENANCE = """
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
     <b>reference</b> (obligatoire), nom, categorie, prix (achat), prix_vente, par_carton, cartons_par_gros,
-    emplacement, code_barre, stock_min.
+    emplacement, code_barre, stock_min, par_palette.
     Une case vide ne modifie pas la fiche existante.</p>
    <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
@@ -3272,7 +3292,7 @@ def logo_supprimer():
 
 
 COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",
-                     "emplacement", "code_barre", "stock_min"]
+                     "emplacement", "code_barre", "stock_min", "par_palette"]
 SYNONYMES = {
     "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
     "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
@@ -3287,6 +3307,8 @@ SYNONYMES = {
     "ean13": "code_barre", "ean_13": "code_barre", "gencod": "code_barre", "barcode": "code_barre",
     "stock_min": "stock_min", "stock_minimum": "stock_min", "minimum": "stock_min", "stock_mini": "stock_min",
     "seuil": "stock_min", "seuil_alerte": "stock_min",
+    "par_palette": "par_palette", "palette": "par_palette", "colis_par_palette": "par_palette",
+    "cartons_par_palette": "par_palette",
 }
 
 
@@ -3303,7 +3325,7 @@ def exporter_articles():
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
                     nombre_csv(a["prix_vente"]) if a["prix_vente"] else "", a["par_carton"] or "", a["cartons_par_gros"] or "",
-                    a["emplacement"], a["code_barre"], a["stock_min"] or ""])
+                    a["emplacement"], a["code_barre"], a["stock_min"] or "", a["par_palette"] or ""])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
 
@@ -3346,7 +3368,7 @@ def importer_articles():
                     v[cle] = round(float(v[cle].replace("€", "").replace(" ", "").replace(",", ".")), 4)
                     if v[cle] < 0:
                         raise ValueError
-            for cle in ("par_carton", "cartons_par_gros", "stock_min"):
+            for cle in ("par_carton", "cartons_par_gros", "stock_min", "par_palette"):
                 if cle in v:
                     chiffres = re.match(r"\d+", v[cle])  # « 20Pcs » -> 20
                     if not chiffres:

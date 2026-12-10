@@ -218,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         b.quantite.doAfterTextChanged { majEquivalent() }
         b.parCarton.doAfterTextChanged { majEquivalent() }
         b.cartonsParGros.doAfterTextChanged { majEquivalent() }
+        b.parPalette.doAfterTextChanged { majEquivalent() }
         b.prix.doAfterTextChanged { majValeur() }
         b.prix.setOnEditorActionListener { _, action, _ ->
             if (action == EditorInfo.IME_ACTION_DONE) { valider(); true } else false
@@ -237,6 +238,7 @@ class MainActivity : AppCompatActivity() {
         b.groupeUnite.addOnButtonCheckedListener { _, id, coche ->
             if (!coche) return@addOnButtonCheckedListener
             uniteCourante = when (id) {
+                b.btnUnitePalette.id -> Entree.PALETTE
                 b.btnUniteGros.id -> Entree.GROS
                 b.btnUniteCarton.id -> Entree.CARTON
                 else -> Entree.PIECE
@@ -485,6 +487,7 @@ class MainActivity : AppCompatActivity() {
                 b.quantite.setText("1")
                 b.parCarton.setText(store.parCarton(refCourante)?.toString() ?: "")
                 b.cartonsParGros.setText(store.cartonsParGros(refCourante)?.toString() ?: "")
+                b.parPalette.setText(store.parPalette(refCourante)?.toString() ?: "")
                 val fiche = store.fiche(refCourante)
                 catArticle = fiche?.categorie?.takeIf { it.isNotEmpty() } ?: categorieActive.orEmpty()
                 b.prix.setText(fiche?.prix?.takeIf { it > 0 }?.let { prixSaisie(it) } ?: "")
@@ -492,6 +495,7 @@ class MainActivity : AppCompatActivity() {
                 b.sousPieces.setText("")
                 b.groupeUnite.check(
                     when (uniteCourante) {
+                        Entree.PALETTE -> b.btnUnitePalette.id
                         Entree.GROS -> b.btnUniteGros.id
                         Entree.CARTON -> b.btnUniteCarton.id
                         else -> b.btnUnitePiece.id
@@ -631,9 +635,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun majUnite() {
+        val palette = uniteCourante == Entree.PALETTE
         val gros = uniteCourante == Entree.GROS
         val piece = uniteCourante == Entree.PIECE
-        b.zoneCartonsParGros.visibility = if (gros) View.VISIBLE else View.GONE
+        b.zoneParPalette.visibility = if (palette) View.VISIBLE else View.GONE
+        // palette : « cartons par gros carton » seulement si l'article a des gros cartons (sinon palette de cartons)
+        b.zoneCartonsParGros.visibility = if (gros || palette) View.VISIBLE else View.GONE
+        b.cartonsParGros.hint = if (palette) "aucun" else "?"  // palette de cartons : laisser vide
         b.zoneParCarton.visibility = if (piece) View.GONE else View.VISIBLE
         b.zoneSousPieces.visibility = if (piece) View.VISIBLE else View.GONE
         majEquivalent()
@@ -643,7 +651,15 @@ class MainActivity : AppCompatActivity() {
         val q = b.quantite.text?.toString()?.toIntOrNull() ?: 0
         val pc = b.parCarton.text?.toString()?.toIntOrNull() ?: 0
         val pg = b.cartonsParGros.text?.toString()?.toIntOrNull() ?: 0
+        val pp = b.parPalette.text?.toString()?.toIntOrNull() ?: 0
+        b.labelParPalette.text = if (pg > 0) "Gros cartons par palette :" else "Cartons par palette :"
         val (texte, ok) = when (uniteCourante) {
+            Entree.PALETTE -> when {
+                pp <= 0 -> Pair(if (pg > 0) "Combien de gros cartons sur une palette ?" else "Combien de cartons sur une palette ?", false)
+                pc <= 0 -> Pair("Combien de pièces dans un carton ?", false)
+                pg > 0 -> Pair("$q × $pp gros ctn × $pg cartons × $pc pièces = ${q * pp * pg * pc} pièces", true)
+                else -> Pair("$q × $pp cartons × $pc pièces = ${q * pp * pc} pièces", true)
+            }
             Entree.GROS -> when {
                 pg <= 0 -> Pair("Combien de cartons dans un gros carton ?", false)
                 pc <= 0 -> Pair("Combien de pièces dans un carton ?", false)
@@ -663,7 +679,9 @@ class MainActivity : AppCompatActivity() {
         val q = b.quantite.text?.toString()?.toIntOrNull() ?: 0
         val pc = b.parCarton.text?.toString()?.toIntOrNull() ?: 0
         val pg = b.cartonsParGros.text?.toString()?.toIntOrNull() ?: 0
+        val pp = b.parPalette.text?.toString()?.toIntOrNull() ?: 0
         return when (uniteCourante) {
+            Entree.PALETTE -> q * pp * (if (pg > 0) pg else 1) * pc
             Entree.GROS -> q * pg * pc
             Entree.CARTON -> q * pc
             else -> q
@@ -960,6 +978,7 @@ class MainActivity : AppCompatActivity() {
         val q = b.quantite.text?.toString()?.toIntOrNull()
         if (q == null) { Toast.makeText(this, "Quantité invalide", Toast.LENGTH_SHORT).show(); return }
         if (refCourante.isEmpty()) { allerEtape(2); return }
+        val palette = uniteCourante == Entree.PALETTE
         val gros = uniteCourante == Entree.GROS
         val piece = uniteCourante == Entree.PIECE
         fun demander(champ: EditText, message: String) {
@@ -967,13 +986,16 @@ class MainActivity : AppCompatActivity() {
             champ.requestFocus()
             getSystemService(InputMethodManager::class.java)?.showSoftInput(champ, InputMethodManager.SHOW_IMPLICIT)
         }
-        val pg = if (gros) b.cartonsParGros.text?.toString()?.toIntOrNull() ?: 0 else 0
+        val pg = if (gros || palette) b.cartonsParGros.text?.toString()?.toIntOrNull() ?: 0 else 0
+        val pp = if (palette) b.parPalette.text?.toString()?.toIntOrNull() ?: 0 else 0
         val pc = if (piece) 0 else b.parCarton.text?.toString()?.toIntOrNull() ?: 0
         if (gros && pg <= 0) { demander(b.cartonsParGros, "Indiquez combien de cartons contient un gros carton"); return }
+        if (palette && pp <= 0) { demander(b.parPalette, "Indiquez combien de colis contient une palette"); return }
         if (!piece && pc <= 0) { demander(b.parCarton, "Indiquez combien de pièces contient un carton"); return }
         val prix = lirePrix(b.prix.text?.toString())
         if (prix == null) { demander(b.prix, "Prix invalide (exemple : 2,50)"); return }
-        if (!piece) store.memoriserConditionnement(refCourante, pc, if (gros) pg else null) // retenu pour la suite
+        if (!piece) store.memoriserConditionnement(refCourante, pc, if (gros || (palette && pg > 0)) pg else null,
+            if (palette) pp else null) // retenu pour la suite
         store.memoriserFiche(refCourante, catArticle, prix) // catégorie et prix retenus pour l'article
         val sp = if (piece) b.sousPieces.text?.toString()?.toIntOrNull() else null
 
@@ -982,6 +1004,7 @@ class MainActivity : AppCompatActivity() {
             else entrees.filter { it.reference.equals(refCourante, true) && it.emplacement.equals(emplCourant, true) }
         if (choix == 0 && anciennes.isNotEmpty()) {
             val nouvelles = when (uniteCourante) {
+                Entree.PALETTE -> q * pp * (if (pg > 0) pg else 1) * pc
                 Entree.GROS -> q * pg * pc
                 Entree.CARTON -> q * pc
                 else -> q
@@ -1002,7 +1025,7 @@ class MainActivity : AppCompatActivity() {
         val nouvelle = Entree(
             InventaireStore.maintenant(), refCourante, q, sourceRef,
             emplacement = emplCourant, unite = uniteCourante, parCarton = pc, sousPieces = sp, cartonsParGros = pg,
-            categorie = catArticle, prix = prix,
+            categorie = catArticle, prix = prix, parPalette = pp,
             recomptage = recomptageEnCours?.id ?: if (choix == 2) Entree.REMPLACE else 0
         )
         store.ajouter(nouvelle)
@@ -1101,18 +1124,25 @@ class MainActivity : AppCompatActivity() {
             addView(champQte, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(bouton("+", +1), LinearLayout.LayoutParams((64 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT))
         }
-        val rbGros = RadioButton(this).apply { text = "Gros carton"; id = View.generateViewId(); textSize = 16f }
+        val rbPalette = RadioButton(this).apply { text = "Palette"; id = View.generateViewId(); textSize = 16f }
+        val rbGros = RadioButton(this).apply { text = "Gros ctn"; id = View.generateViewId(); textSize = 16f }
         val rbCarton = RadioButton(this).apply { text = "Carton"; id = View.generateViewId(); textSize = 16f }
         val rbPiece = RadioButton(this).apply { text = "Pièce"; id = View.generateViewId(); textSize = 16f }
         val groupe = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            addView(rbGros); addView(rbCarton); addView(rbPiece)
-            check(when { e.estGros -> rbGros.id; e.estCarton -> rbCarton.id; else -> rbPiece.id })
+            addView(rbPalette); addView(rbGros); addView(rbCarton); addView(rbPiece)
+            check(when { e.estPalette -> rbPalette.id; e.estGros -> rbGros.id; e.estCarton -> rbCarton.id; else -> rbPiece.id })
+        }
+        val champParPalette = EditText(this).apply {
+            hint = "Colis par palette (gros cartons, ou cartons)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(if (e.estPalette) e.parPalette.toString() else store.parPalette(e.reference)?.toString() ?: "")
         }
         val champParGros = EditText(this).apply {
             hint = "Cartons par gros carton"
             inputType = InputType.TYPE_CLASS_NUMBER
-            setText(if (e.estGros) e.cartonsParGros.toString() else store.cartonsParGros(e.reference)?.toString() ?: "")
+            setText(if (e.estGros || (e.estPalette && e.cartonsParGros > 0)) e.cartonsParGros.toString()
+                    else store.cartonsParGros(e.reference)?.toString() ?: "")
         }
         val champParCarton = EditText(this).apply {
             hint = "Pièces par carton"
@@ -1126,7 +1156,8 @@ class MainActivity : AppCompatActivity() {
         }
         fun majChamps() {
             val sel = groupe.checkedRadioButtonId
-            champParGros.visibility = if (sel == rbGros.id) View.VISIBLE else View.GONE
+            champParPalette.visibility = if (sel == rbPalette.id) View.VISIBLE else View.GONE
+            champParGros.visibility = if (sel == rbGros.id || sel == rbPalette.id) View.VISIBLE else View.GONE
             champParCarton.visibility = if (sel == rbPiece.id) View.GONE else View.VISIBLE
             champSousPieces.visibility = if (sel == rbPiece.id) View.VISIBLE else View.GONE
         }
@@ -1139,6 +1170,7 @@ class MainActivity : AppCompatActivity() {
             addView(champEmpl)
             addView(groupe)
             addView(ligneQte)
+            addView(champParPalette)
             addView(champParGros)
             addView(champParCarton)
             addView(champSousPieces)
@@ -1183,19 +1215,24 @@ class MainActivity : AppCompatActivity() {
                 val empl = champEmpl.text.toString().trim()
                 val q = champQte.text.toString().toIntOrNull()
                 val sel = groupe.checkedRadioButtonId
-                val unite = when (sel) { rbGros.id -> Entree.GROS; rbCarton.id -> Entree.CARTON; else -> Entree.PIECE }
+                val unite = when (sel) { rbPalette.id -> Entree.PALETTE; rbGros.id -> Entree.GROS
+                    rbCarton.id -> Entree.CARTON; else -> Entree.PIECE }
                 val piece = unite == Entree.PIECE
-                val pg = if (unite == Entree.GROS) champParGros.text.toString().toIntOrNull() ?: 0 else 0
+                val pal = unite == Entree.PALETTE
+                val pg = if (unite == Entree.GROS || pal) champParGros.text.toString().toIntOrNull() ?: 0 else 0
+                val pp = if (pal) champParPalette.text.toString().toIntOrNull() ?: 0 else 0
                 val pc = if (piece) 0 else champParCarton.text.toString().toIntOrNull() ?: 0
                 val prix = lirePrix(champPrix.text.toString())
-                if (ref.isEmpty() || q == null || prix == null || (!piece && pc <= 0) || (unite == Entree.GROS && pg <= 0)) {
+                if (ref.isEmpty() || q == null || prix == null || (!piece && pc <= 0) || (unite == Entree.GROS && pg <= 0) ||
+                    (pal && pp <= 0)) {
                     Toast.makeText(this, "Référence, quantité, conditionnement ou prix invalide", Toast.LENGTH_LONG).show()
                     return@setPositiveButton
                 }
-                if (!piece) store.memoriserConditionnement(ref, pc, if (unite == Entree.GROS) pg else null)
+                if (!piece) store.memoriserConditionnement(ref, pc, if (unite == Entree.GROS || (pal && pg > 0)) pg else null,
+                    if (pal) pp else null)
                 val corrigee = e.copy(
                     reference = ref, emplacement = empl, quantite = q,
-                    unite = unite, parCarton = pc, cartonsParGros = pg,
+                    unite = unite, parCarton = pc, cartonsParGros = pg, parPalette = pp,
                     sousPieces = if (piece) champSousPieces.text.toString().toIntOrNull() else null,
                     categorie = catSaisie, prix = prix
                 )

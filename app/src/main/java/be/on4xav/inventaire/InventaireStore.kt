@@ -19,23 +19,26 @@ data class Entree(
     val id: String = UUID.randomUUID().toString(),
     val envoye: Boolean = false,              // déjà reçu par le Raspberry ?
     val emplacement: String = "",             // rayon, étagère… (vide = non précisé)
-    val unite: String = PIECE,                // "gros", "carton" ou "piece"
+    val unite: String = PIECE,                // "palette", "gros", "carton" ou "piece"
     val parCarton: Int = 0,                   // pièces par carton (modes gros et carton)
     val sousPieces: Int? = null,              // mode pièce : sous-pièces restantes (facultatif)
     val cartonsParGros: Int = 0,              // cartons par gros carton (mode gros)
     val categorie: String = "",               // catégorie de l'article (vide = sans catégorie)
     val prix: Double = 0.0,                   // prix unitaire par pièce (0 = inconnu)
-    val recomptage: Int = 0                   // n° de la demande de recomptage satisfaite par cette saisie
+    val recomptage: Int = 0,                  // n° de la demande de recomptage satisfaite par cette saisie
+    val parPalette: Int = 0                   // mode palette : colis par palette (gros cartons s'il y en a, sinon cartons)
 ) {
     /** Valeur du stock compté dans cette saisie. */
     fun valeur(): Double = pieces() * prix
 
+    val estPalette get() = unite == PALETTE
     val estGros get() = unite == GROS
     val estCarton get() = unite == CARTON
-    val estPiece get() = !estGros && !estCarton
+    val estPiece get() = !estPalette && !estGros && !estCarton
 
     /** Quantité convertie en pièces. */
     fun pieces(): Int = when {
+        estPalette -> quantite * parPalette * (if (cartonsParGros > 0) cartonsParGros else 1) * parCarton
         estGros -> quantite * cartonsParGros * parCarton
         estCarton -> quantite * parCarton
         else -> quantite
@@ -45,6 +48,7 @@ data class Entree(
     fun libelleQuantite(): String {
         val s = if (quantite > 1) "s" else ""
         return when {
+            estPalette -> "$quantite palette$s (${pieces()} pcs)"
             estGros -> "$quantite gros carton$s (${pieces()} pcs)"
             estCarton -> "$quantite carton$s (${pieces()} pcs)"
             else -> "$quantite pc$s" + (sousPieces?.let { " + $it s-p" } ?: "")
@@ -53,10 +57,11 @@ data class Entree(
 
     companion object {
         const val REMPLACE = -1                // recomptage : ce comptage remplace les précédents (même article, même emplacement)
+        const val PALETTE = "palette"
         const val GROS = "gros"
         const val CARTON = "carton"
         const val PIECE = "piece"
-        fun uniteValide(u: String?) = when (u) { GROS -> GROS; CARTON -> CARTON; else -> PIECE }
+        fun uniteValide(u: String?) = when (u) { PALETTE -> PALETTE; GROS -> GROS; CARTON -> CARTON; else -> PIECE }
     }
 }
 
@@ -64,6 +69,7 @@ data class Entree(
 data class Fiche(
     val parCarton: Int = 0,
     val cartonsParGros: Int = 0,
+    val parPalette: Int = 0,          // colis par palette (gros cartons s'il y en a, sinon cartons)
     val categorie: String = "",
     val prix: Double = 0.0,
     val nom: String = "",             // désignation (saisie sur le serveur)
@@ -104,16 +110,18 @@ val ordreNaturel: Comparator<String> = Comparator { a, b ->
 
 /** Résumé « 1 gros carton + 2 cartons + 5 pièces = 285 pièces » pour un groupe de saisies. */
 fun resumePieces(liste: List<Entree>): String {
+    val palettes = liste.filter { it.estPalette }.sumOf { it.quantite }
     val gros = liste.filter { it.estGros }.sumOf { it.quantite }
     val cartons = liste.filter { it.estCarton }.sumOf { it.quantite }
     val vrac = liste.filter { it.estPiece }.sumOf { it.quantite }
     val total = liste.sumOf { it.pieces() }
     val morceaux = listOfNotNull(
+        if (palettes > 0) "$palettes palette(s)" else null,
         if (gros > 0) "$gros gros carton(s)" else null,
         if (cartons > 0) "$cartons carton(s)" else null,
         if (vrac > 0) "$vrac pièce(s)" else null
     )
-    return if (gros == 0 && cartons == 0) "$total pièce(s)" else morceaux.joinToString(" + ") + " = $total pièces"
+    return if (palettes == 0 && gros == 0 && cartons == 0) "$total pièce(s)" else morceaux.joinToString(" + ") + " = $total pièces"
 }
 
 /**
@@ -141,13 +149,14 @@ class InventaireStore(private val dossier: File) {
             .mapNotNull { l ->
                 decouper(l).takeIf { it.size >= 2 && it[0].isNotBlank() }?.let { c ->
                     c[0] to Fiche(
-                        c[1].trim().toIntOrNull() ?: 0,
-                        c.getOrNull(2)?.trim()?.toIntOrNull() ?: 0,
-                        c.getOrNull(3)?.trim().orEmpty(),
-                        c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0,
-                        c.getOrNull(5)?.trim().orEmpty(),
-                        c.getOrNull(6)?.trim().orEmpty(),
-                        c.getOrNull(7)?.trim().orEmpty()
+                        parCarton = c[1].trim().toIntOrNull() ?: 0,
+                        cartonsParGros = c.getOrNull(2)?.trim()?.toIntOrNull() ?: 0,
+                        categorie = c.getOrNull(3)?.trim().orEmpty(),
+                        prix = c.getOrNull(4)?.trim()?.toDoubleOrNull() ?: 0.0,
+                        nom = c.getOrNull(5)?.trim().orEmpty(),
+                        emplacement = c.getOrNull(6)?.trim().orEmpty(),
+                        codeBarre = c.getOrNull(7)?.trim().orEmpty(),
+                        parPalette = c.getOrNull(8)?.trim()?.toIntOrNull() ?: 0
                     )
                 }
             }
@@ -157,6 +166,7 @@ class InventaireStore(private val dossier: File) {
     fun fiche(reference: String): Fiche? = fiches()[reference]
     fun parCarton(reference: String): Int? = fiche(reference)?.parCarton?.takeIf { it > 0 }
     fun cartonsParGros(reference: String): Int? = fiche(reference)?.cartonsParGros?.takeIf { it > 0 }
+    fun parPalette(reference: String): Int? = fiche(reference)?.parPalette?.takeIf { it > 0 }
 
     @Synchronized
     private fun ecrireFiches(m: Map<String, Fiche>) {
@@ -164,7 +174,7 @@ class InventaireStore(private val dossier: File) {
             m.entries.joinToString("") { (ref, f) ->
                 listOf(
                     ref, f.parCarton.toString(), f.cartonsParGros.toString(), f.categorie, f.prix.toString(),
-                    f.nom, f.emplacement, f.codeBarre
+                    f.nom, f.emplacement, f.codeBarre, f.parPalette.toString()
                 )
                     .joinToString(";") { champ(it) } + "\n"
             },
@@ -174,12 +184,13 @@ class InventaireStore(private val dossier: File) {
 
     /** Retient le conditionnement d'une référence ; null = ne pas changer cette valeur. */
     @Synchronized
-    fun memoriserConditionnement(reference: String, parCarton: Int?, cartonsParGros: Int?) {
+    fun memoriserConditionnement(reference: String, parCarton: Int?, cartonsParGros: Int?, parPalette: Int? = null) {
         val m = fiches()
         val ancien = m[reference] ?: Fiche()
         val nouveau = ancien.copy(
             parCarton = parCarton ?: ancien.parCarton,
-            cartonsParGros = cartonsParGros ?: ancien.cartonsParGros
+            cartonsParGros = cartonsParGros ?: ancien.cartonsParGros,
+            parPalette = parPalette ?: ancien.parPalette
         )
         if (m[reference] == nouveau) return
         m[reference] = nouveau
@@ -464,7 +475,7 @@ class InventaireStore(private val dossier: File) {
         ecrireLignes(fichierRecomptagesFaits, lireLignes(fichierRecomptagesFaits) + id.toString())
     }
     private val entete =
-        "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros;categorie;prix;recomptage"
+        "date;reference;quantite;source;id;envoye;emplacement;unite;par_carton;sous_pieces;cartons_par_gros;categorie;prix;recomptage;par_palette"
 
     @Synchronized
     fun lire(): MutableList<Entree> {
@@ -578,14 +589,15 @@ class InventaireStore(private val dossier: File) {
 
         val detail = File(dossierExport, "inventaire_detail_$h.csv")
         detail.writeText(
-            bom + "date;emplacement;categorie;reference;unite;quantite;cartons_par_gros;pieces_par_carton;total_pieces;" +
+            bom + "date;emplacement;categorie;reference;unite;quantite;colis_par_palette;cartons_par_gros;pieces_par_carton;total_pieces;" +
                 "sous_pieces;prix_unitaire;valeur;source;photo\n" +
                 liste.joinToString("") {
                     listOf(
                         it.date, it.emplacement, it.categorie, it.reference,
-                        when { it.estGros -> "gros carton"; it.estCarton -> "carton"; else -> "pièce" },
+                        when { it.estPalette -> "palette"; it.estGros -> "gros carton"; it.estCarton -> "carton"; else -> "pièce" },
                         it.quantite.toString(),
-                        if (it.estGros) it.cartonsParGros.toString() else "",
+                        if (it.estPalette) it.parPalette.toString() else "",
+                        if (it.estGros || (it.estPalette && it.cartonsParGros > 0)) it.cartonsParGros.toString() else "",
                         if (it.estPiece) "" else it.parCarton.toString(),
                         it.pieces().toString(), it.sousPieces?.toString() ?: "",
                         if (it.prix > 0) nombreCsv(it.prix) else "", if (it.prix > 0) nombreCsv(it.valeur()) else "",
@@ -606,7 +618,7 @@ class InventaireStore(private val dossier: File) {
                     "${if (prix > 0) nombreCsv(prix) else ""};${nombreCsv(s.sumOf { it.valeur() })};${s.size}"
             }
         totaux.writeText(
-            bom + "reference;categorie;gros_cartons;cartons;pieces_vrac;total_pieces;prix_unitaire;valeur;nb_saisies\n" +
+            bom + "reference;categorie;palettes;gros_cartons;cartons;pieces_vrac;total_pieces;prix_unitaire;valeur;nb_saisies\n" +
                 lignes.joinToString("") { it + "\n" } +
                 ";TOTAL;;;;${liste.sumOf { it.pieces() }};;${nombreCsv(liste.sumOf { it.valeur() })};${liste.size}\n",
             Charsets.UTF_8
@@ -632,7 +644,7 @@ class InventaireStore(private val dossier: File) {
             .sortedWith(compareBy({ it.first.first }, { it.first.second }))
             .map { (cle, s) -> "${champ(cle.first)};${champ(cle.second)};${colonnesQuantite(s)};${nombreCsv(s.sumOf { it.valeur() })}" }
         parEmplacement.writeText(
-            bom + "emplacement;reference;gros_cartons;cartons;pieces_vrac;total_pieces;valeur\n" + lignesEmpl.joinToString("") { it + "\n" },
+            bom + "emplacement;reference;palettes;gros_cartons;cartons;pieces_vrac;total_pieces;valeur\n" + lignesEmpl.joinToString("") { it + "\n" },
             Charsets.UTF_8
         )
 
@@ -652,6 +664,7 @@ class InventaireStore(private val dossier: File) {
     }
 
     private fun colonnesQuantite(s: List<Entree>) =
+        "${s.filter { it.estPalette }.sumOf { it.quantite }};" +
         "${s.filter { it.estGros }.sumOf { it.quantite }};${s.filter { it.estCarton }.sumOf { it.quantite }};" +
             "${s.filter { it.estPiece }.sumOf { it.quantite }};${s.sumOf { it.pieces() }}"
 
@@ -665,7 +678,7 @@ class InventaireStore(private val dossier: File) {
         listOf(
             e.date, e.reference, e.quantite.toString(), e.source, e.id, if (e.envoye) "1" else "0", e.emplacement,
             e.unite, e.parCarton.toString(), e.sousPieces?.toString() ?: "", e.cartonsParGros.toString(),
-            e.categorie, e.prix.toString(), e.recomptage.toString()
+            e.categorie, e.prix.toString(), e.recomptage.toString(), e.parPalette.toString()
         )
             .joinToString(";") { champ(it) }
 
@@ -690,11 +703,12 @@ class InventaireStore(private val dossier: File) {
         val categorie = c.getOrNull(11)?.trim().orEmpty()
         val prix = c.getOrNull(12)?.trim()?.toDoubleOrNull() ?: 0.0
         val recomptage = c.getOrNull(13)?.trim()?.toIntOrNull() ?: 0
+        val parPalette = c.getOrNull(14)?.trim()?.toIntOrNull() ?: 0
         return if (id.isEmpty())
             Pair(Entree(c[0], c[1], q, c[3], emplacement = emplacement, unite = unite, parCarton = parCarton,
                 sousPieces = sousPieces, cartonsParGros = parGros, categorie = categorie, prix = prix), true)
         else Pair(Entree(c[0], c[1], q, c[3], id, envoye, emplacement, unite, parCarton, sousPieces, parGros, categorie,
-            prix, recomptage), false)
+            prix, recomptage, parPalette), false)
     }
 
     private fun decouper(l: String): List<String> {

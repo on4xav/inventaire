@@ -311,6 +311,19 @@
                 app:singleSelection="true">
 
                 <Button
+                    android:id="@+id/btnUnitePalette"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="64dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:text="Palette"
+                    android:textSize="15sp" />
+
+                <Button
                     android:id="@+id/btnUniteGros"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="0dp"
@@ -320,7 +333,7 @@
                     android:insetBottom="0dp"
                     android:paddingStart="2dp"
                     android:paddingEnd="2dp"
-                    android:text="Gros carton\n(de cartons)"
+                    android:text="Gros\ncarton"
                     android:textSize="15sp" />
 
                 <Button
@@ -390,6 +403,38 @@
                     android:layout_width="76dp"
                     android:layout_height="76dp"
                     android:text="+"
+                    android:textSize="24sp" />
+            </LinearLayout>
+
+            <!-- Mode palette : colis par palette (gros cartons s'il y en a, sinon cartons) -->
+            <LinearLayout
+                android:id="@+id/zoneParPalette"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/labelParPalette"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Cartons par palette :"
+                    android:textSize="18sp" />
+
+                <EditText
+                    android:id="@+id/parPalette"
+                    android:minHeight="64dp"
+                    android:paddingTop="14dp"
+                    android:paddingBottom="14dp"
+                    android:layout_width="130dp"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:hint="?"
+                    android:imeOptions="actionNext"
+                    android:inputType="number"
+                    android:maxLength="5"
                     android:textSize="24sp" />
             </LinearLayout>
 

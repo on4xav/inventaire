@@ -763,6 +763,8 @@ PAGE = """<!doctype html>
  form.fiche button,.gros{margin-top:18px;padding:11px 20px;font-size:16px;border-radius:10px;border:0;
    background:var(--bleu);color:#fff;cursor:pointer;font-weight:600;font-family:inherit}
  .ok{background:#e6f5e9;border:1px solid #a6d6b0;padding:11px 15px;border-radius:10px;margin-bottom:14px}
+ .barre-suppr{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 18px;border-top:1px solid var(--bord)}
+ .barre-suppr input[type=password]{padding:8px 12px;font-size:15px;max-width:200px}
  .erreur{background:#fdeaea;border:1px solid #e8aaaa;padding:11px 15px;border-radius:10px;margin-bottom:14px}
  pre{background:#1b2430;color:#e9eef6;padding:12px;border-radius:10px;overflow:auto;font-size:13px}
  @media(max-width:640px){.chiffres{grid-template-columns:1fr 1fr;gap:10px} .carte{padding:12px 14px}
@@ -775,6 +777,7 @@ PAGE = """<!doctype html>
 {% if maj.retard %}<div class="bandeau">🔄 Une mise à jour du serveur est disponible ({{ maj.retard }} modification(s)).
  <a href="{{ url_for('page_maj') }}">Voir / installer</a></div>{% endif %}
 <main>
+ {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
  <div class="chiffres">
   <div class="carte"><span class="ic">🏷️</span><b>{{ stats.refs }}</b><span class="lib">références</span></div>
   <div class="carte pieces"><span class="ic">📦</span><b>{{ stats.pieces }}</b><span class="lib">pièces</span></div>
@@ -844,14 +847,28 @@ PAGE = """<!doctype html>
    {% else %}<tr><td colspan="9" class="rien">Aucune saisie pour l'instant</td></tr>{% endfor %}
    </table></div></section>
  {% if anciens %}
- <section class="bloc"><div class="bloc-titre"><h3>Inventaires précédents</h3><span class="compte">{{ anciens|length }}</span></div>
+ <section class="bloc" id="anciens"><div class="bloc-titre"><h3>Inventaires précédents</h3><span class="compte">{{ anciens|length }}</span></div>
+  <form method="post" action="/inventaires/supprimer" id="form-anciens"
+    onsubmit="const n = this.querySelectorAll('input[name=ids]:checked').length;
+      if (!n) { alert('Cochez d\\'abord les inventaires à supprimer.'); return false; }
+      return confirm('Supprimer définitivement ' + n + ' inventaire(s) et leurs saisies / photos ?\\nFaites un export avant si besoin.');">
   <div class="defile"><table>
-  <tr><th>Nom</th><th>Début</th><th class="n">Saisies</th><th>Exports</th></tr>
-  {% for a in anciens %}<tr><td><b>{{ a.nom }}</b></td><td class="nom">{{ a.debut }}</td><td class="n">{{ a.nb }}</td>
+  <tr><th style="width:34px"><input type="checkbox" title="Tout cocher"
+     onclick="document.querySelectorAll('#form-anciens input[name=ids]').forEach(c => c.checked = this.checked)"></th>
+   <th>Nom</th><th>Début</th><th class="n">Saisies</th><th>Exports</th></tr>
+  {% for a in anciens %}<tr><td><input type="checkbox" name="ids" value="{{ a.id }}"></td>
+   <td><b>{{ a.nom }}</b></td><td class="nom">{{ a.debut }}</td><td class="n">{{ a.nb }}</td>
    <td><a class="petit" style="text-decoration:none" href="{{ url_for('export', inv_id=a.id, genre='totaux') }}">⬇ Totaux</a>
        <a class="petit" style="text-decoration:none" href="{{ url_for('export', inv_id=a.id, genre='detail') }}">⬇ Détail</a>
        <a class="petit" style="text-decoration:none" href="{{ url_for('export_photos', inv_id=a.id) }}">⬇ Photos</a></td></tr>{% endfor %}
-  </table></div></section>{% endif %}
+  </table></div>
+  <div class="barre-suppr">
+   {% if mdp_defini %}<input type="password" name="mdp" placeholder="Mot de passe" required autocomplete="current-password">{% endif %}
+   <button class="petit rouge">🗑 Supprimer les inventaires cochés</button>
+   <span class="nom">{% if mdp_defini %}Même mot de passe que la remise à zéro du stock.{% else %}Astuce : définissez un mot de passe dans
+    <a class="lien" href="/maintenance">Maintenance</a> pour protéger cette suppression.{% endif %}
+    L'inventaire en cours ne peut pas être supprimé ; les ventes sont gardées.</span>
+  </div></form></section>{% endif %}
 </main></body></html>"""
 
 
@@ -917,9 +934,30 @@ def accueil():
         vignettes={t["reference"]: vignettes[t["reference"]] for t in totaux if t["reference"] in vignettes},
         cat=cat, filtre=None if cat is None else cat, categories=categories, par_cat=par_cat, euros=euros,
         noms={r[0]: r[1] for r in db().execute("SELECT reference, nom FROM articles WHERE nom != ''")},
-        maj=etat_maj(), menu=menu("accueil"), logo=logo_html(),
+        maj=etat_maj(), menu=menu("accueil"), logo=logo_html(), mdp_defini=bool(reglage("mdp_stock")),
+        message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
         aujourdhui=datetime.now().strftime("%Y-%m-%d"),
     )
+
+
+@app.post("/inventaires/supprimer")
+def inventaires_supprimer():
+    if reglage("mdp_stock") and not mdp_correct(request.form.get("mdp") or ""):
+        return redirect(url_for("accueil", err="Mot de passe incorrect : rien n'a été supprimé.") + "#anciens")
+    actif = inventaire_actif()["id"]
+    ids = [int(i) for i in request.form.getlist("ids") if i.isdigit() and int(i) != actif]
+    n = photos = 0
+    for inv_id in ids:
+        for (ident,) in db().execute("SELECT id FROM saisies WHERE inventaire = ?", (inv_id,)).fetchall():
+            if ID_VALIDE.fullmatch(ident) and os.path.exists(chemin_photo(ident)):
+                os.remove(chemin_photo(ident))
+                photos += 1
+        db().execute("DELETE FROM saisies WHERE inventaire = ?", (inv_id,))
+        db().execute("DELETE FROM mouvements WHERE inventaire = ?", (inv_id,))
+        n += db().execute("DELETE FROM inventaires WHERE id = ? AND actif = 0", (inv_id,)).rowcount
+    db().commit()
+    return redirect(url_for("accueil", ok=f"{n} ancien(s) inventaire(s) supprimé(s) ✓"
+                                          + (f" ({photos} photo(s) effacée(s))" if photos else "")))
 
 
 @app.post("/nouveau")

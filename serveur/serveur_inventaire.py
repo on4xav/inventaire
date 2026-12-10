@@ -1248,7 +1248,7 @@ PAGE_ARTICLE = """
    {% else %}<form method="post" action="/recomptage" style="display:inline">
     <input type="hidden" name="reference" value="{{ a.reference }}"><input type="hidden" name="emplacement" value="{{ s.emplacement }}">
     <input type="hidden" name="retour" value="/article/{{ a.reference }}"><button class="petit">🔢 Demander un recomptage</button></form>{% endif %}</td></tr>
- {% else %}<tr><td colspan="6" class="rien">Pas encore compté ni vendu.</td></tr>{% endfor %}
+ {% else %}<tr><td colspan="6" class="rien">Aucun stock pour cet article (pas encore compté, ou tout vendu / déplacé).</td></tr>{% endfor %}
  </table>
  <p class="nom"><a class="lien" href="/stock?transfert={{ a.reference|urlencode }}#transfert">🔁 Transférer vers le magasin</a></p>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
@@ -1406,15 +1406,17 @@ def article(ref):
         "WHERE reference = ? AND inventaire = ? ORDER BY date", (ref, inv["id"])
     ).fetchall() if ref else []
     titre = f"Article {ref}" if ref else "Nouvel article"
+    a_recompter = {r["emplacement"] for r in recomptages_ouverts() if r["reference"] == ref}
     return render_template_string(
         entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt, prix_vente_txt=prix_vente_txt,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
         svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
         message=request.args.get("ok"),
-        stock_art=sorted(({"emplacement": e, **v} for (r, e), v in stock_actuel(inv["id"]).items() if r == ref),
+        stock_art=sorted(({"emplacement": e, **v} for (r, e), v in stock_actuel(inv["id"]).items()
+                          if r == ref and (v["stock"] != 0 or e in a_recompter)),   # emplacements vidés masqués
                          key=lambda x: cle_naturelle(x["emplacement"])) if a else [],
         magasin=reglage("emplacement_caisse"),
-        a_recompter={r["emplacement"] for r in recomptages_ouverts() if r["reference"] == ref},
+        a_recompter=a_recompter,
     )
 
 
@@ -2639,7 +2641,7 @@ def lignes_stock():
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, categorie, prix FROM articles")}
     groupes = {}
     for (ref, e), v in stock_actuel(inv["id"]).items():
-        if empl is not None and e != empl:
+        if empl is not None and (e != empl or v["stock"] == 0):  # emplacement vidé (article déplacé) : plus affiché
             continue
         f = fiches.get(ref)
         nom, categorie, prix = (f["nom"], f["categorie"], f["prix"]) if f else ("", "", 0)
@@ -2651,7 +2653,8 @@ def lignes_stock():
                                      "compte": 0, "mouv": 0, "vendu": 0, "transf": 0, "stock": 0, "detail": []})
         for k in ("compte", "mouv", "vendu", "transf", "stock"):
             g[k] += v[k]
-        g["detail"].append((e, v["stock"]))
+        if v["stock"] != 0:  # emplacement vidé (article déplacé, tout vendu) : plus affiché dans le détail
+            g["detail"].append((e, v["stock"]))
     lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
     for g in lignes:
         g["valeur"] = g["stock"] * g["prix"] if g["stock"] > 0 else 0

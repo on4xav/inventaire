@@ -1788,6 +1788,7 @@ PAGE_CAISSE = """
 </div>
 <script>
 const ARTICLES = {{ articles|tojson }};
+const CATEGORIES = {{ categories|tojson }};   // aussi celles qui n'ont pas encore d'article
 const euro = new Intl.NumberFormat('fr-BE', {style: 'currency', currency: 'EUR'});
 const norm = s => (s || '').toString().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 let panier = [], categorie = null, mode = 'especes';
@@ -1798,6 +1799,7 @@ function icone(a) {
   if (/bougie|neuvaine|veilleuse|stundenbrenner/.test(c)) return '🕯️';
   if (/statue|vierge|ange|buste/.test(c)) return '⛪';
   if (/croix|cadre|calice|boule|objet/.test(c)) return '✝️';
+  if (/medaille|chapelet|bijou/.test(c)) return '🏅';
   return '📦';
 }
 
@@ -1822,15 +1824,16 @@ const enAlerte = a => a.recompter || stockBas(a);
 const codeCat = c => encodeURIComponent(JSON.stringify(c));
 function dessinerAccueilCats() {
   const groupes = new Map();
+  CATEGORIES.forEach(c => groupes.set(c, []));
   ARTICLES.forEach(a => { const c = a.categorie || ''; if (!groupes.has(c)) groupes.set(c, []); groupes.get(c).push(a); });
   const cats = [...groupes.keys()].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y, 'fr'));
   const alertes = ARTICLES.filter(enAlerte).length;
   $('grille').innerHTML = cats.map(c => {
       const l = groupes.get(c), photo = l.find(a => a.photo), nbA = l.filter(enAlerte).length;
-      return `<button class="tuile-cat" data-cat="${codeCat(c)}">
+      return `<button class="tuile-cat ${l.length ? '' : 'vide'}" data-cat="${codeCat(c)}">
         ${nbA ? `<span class="t-alerte">⚠ ${nbA}</span>` : ''}
-        ${photo ? `<img src="${photo.photo}" loading="lazy">` : `<span class="sans-photo">${icone(l[0])}</span>`}
-        <b>${c || 'Sans catégorie'}</b><span class="t-nom">${l.length} article${l.length > 1 ? 's' : ''}</span></button>`;
+        ${photo ? `<img src="${photo.photo}" loading="lazy">` : `<span class="sans-photo">${icone(l[0] || {categorie: c, nom: ''})}</span>`}
+        <b>${c || 'Sans catégorie'}</b><span class="t-nom">${l.length ? l.length + ' article' + (l.length > 1 ? 's' : '') : 'aucun article pour l’instant'}</span></button>`;
     }).join('')
     + `<button class="tuile-cat autre" data-cat="${codeCat('*')}"><span class="sans-photo">🗂️</span><b>Tous les articles</b>
        <span class="t-nom">${ARTICLES.length} articles</span></button>`
@@ -1841,6 +1844,8 @@ function dessinerAccueilCats() {
 function dessinerGrille() {
   const q = norm($('scan').value);
   if (categorie === null && !q) { dessinerAccueilCats(); return; }   // premier écran : les catégories
+  const vide = '<p class="rien">Aucun article' + (categorie && categorie !== '*' && categorie !== '⚠' ? ' dans « ' + categorie
+    + ' » : choisissez cette catégorie sur la fiche des articles (page Articles).' : '') + '</p>';
   const liste = ARTICLES.filter(a => (categorie === null || categorie === '*' || (categorie === '⚠' ? enAlerte(a) : (a.categorie || '') === categorie)) &&
      (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
   $('grille').innerHTML = liste.slice(0, 240).map((a, i) =>
@@ -1850,11 +1855,11 @@ function dessinerGrille() {
        <b>${a.reference}</b><span class="t-nom">${a.nom || ''}</span>
        <span class="t-prix ${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</span>
        ${a.stock === null || a.stock === undefined ? '' : `<span class="t-stock ${a.stock <= 0 ? 'vide' : ''}">stock : ${a.stock}${a.stock_min ? ' / min ' + a.stock_min : ''}</span>`}
-     </button>`).join('') || '<p class="rien">Aucun article</p>';
+     </button>`).join('') || vide;
 }
 
 function dessinerCats() {
-  const cats = [...new Set(ARTICLES.map(a => a.categorie).filter(Boolean))].sort();
+  const cats = [...new Set([...CATEGORIES, ...ARTICLES.map(a => a.categorie).filter(Boolean)])].sort((x, y) => x.localeCompare(y, 'fr'));
   const nb = ARTICLES.filter(enAlerte).length;
   if (categorie === '⚠' && !nb) categorie = null;
   if (ARTICLES.some(a => !a.categorie)) cats.push('');
@@ -2112,6 +2117,7 @@ STYLE_CAISSE = """<style>
  .tuile-cat img,.tuile-cat .sans-photo{width:96px;height:96px;object-fit:cover;border-radius:12px}
  .tuile-cat .sans-photo{font-size:48px}
  .tuile-cat b{font-size:17px;line-height:1.2;text-align:center}
+ .tuile-cat.vide{opacity:.6;border-top-color:#c0c8d2}
  .tuile-cat.autre{border-top-color:var(--gris)} .tuile-cat.alerte{border-top-color:var(--rouge)}
  .tuile.bas{border:2px solid var(--orange);background:#fff8ee}
  .tuile.recompter{border:2px solid var(--rouge);background:#fff3f3}
@@ -2169,7 +2175,7 @@ def caisse():
                          "stock": stock.get(a["reference"]), "stock_min": a["stock_min"] or 0,
                          "recompter": a["reference"] in a_recompter})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
-    return render_template_string(html, articles=articles, emplacement=emplacement)
+    return render_template_string(html, articles=articles, emplacement=emplacement, categories=liste_categories())
 
 
 @app.post("/caisse/vente")

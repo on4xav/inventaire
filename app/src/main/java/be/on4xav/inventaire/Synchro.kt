@@ -22,7 +22,7 @@ class Synchro(
     data class Resultat(val ok: Boolean, val message: String)
 
     /** Adresse saisie à la main dans ⚙ ; vide = recherche automatique. */
-    fun urlManuelle(): String = prefs.getString(CLE_URL, "").orEmpty().trim().trimEnd('/')
+    fun urlManuelle(): String = completerAdresse(prefs.getString(CLE_URL, "").orEmpty())
     fun modeAuto(): Boolean = urlManuelle().isEmpty()
     fun url(): String = urlManuelle().ifEmpty { decouverte.adresse.orEmpty() }
     fun appareil(): String = prefs.getString(CLE_APPAREIL, "").orEmpty().ifBlank { Build.MODEL }
@@ -229,6 +229,23 @@ class Synchro(
         const val CLE_VERSION_ARTICLES = "version_articles"
         const val CLE_VERSION_RENOMMAGES = "version_renommages"
         const val CLE_INVENTAIRE = "inventaire_serveur"
+
+        /**
+         * « 192.168.1.197 », « pi4inventaire », « pi4inventaire.local » ou « http://x:5000 » -> adresse complète.
+         * Un nom sans point reçoit « .local » : c'est le Raspberry lui-même qui y répond (le routeur n'est pas
+         * toujours capable de trouver un nom seul). Vide = recherche automatique.
+         */
+        fun completerAdresse(saisie: String): String {
+            var url = saisie.trim().trimEnd('/')
+            if (url.isEmpty()) return ""
+            if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
+            val schema = url.substringBefore("://")
+            var hote = url.substringAfter("://").substringBefore('/')
+            var port = ""
+            if (hote.contains(':')) { port = hote.substringAfter(':'); hote = hote.substringBefore(':') }
+            if (!hote.contains('.') && hote.lowercase() != "localhost") hote += ".local"
+            return "$schema://${hote.lowercase()}:${port.ifEmpty { "5000" }}"
+        }
         const val CLE_DERNIER_EMPL = "dernier_emplacement" // même clé que dans MainActivity
     }
 }

@@ -1501,15 +1501,7 @@ class MainActivity : AppCompatActivity() {
         decouverte.arreter()
     }
 
-    /** « 192.168.1.197 », « inventaire.local » ou « http://x:5000 » -> adresse complète ; vide = automatique. */
-    private fun adresseComplete(saisie: String): String {
-        var url = saisie.trim().trimEnd('/')
-        if (url.isEmpty()) return ""
-        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
-        val hote = url.substringAfter("://")
-        if (!hote.contains(':')) url += ":5000" // port du serveur par défaut
-        return url
-    }
+    private fun adresseComplete(saisie: String): String = Synchro.completerAdresse(saisie)
 
     private fun reglages() {
         val marge = (16 * resources.displayMetrics.density).toInt()

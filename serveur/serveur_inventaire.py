@@ -522,9 +522,9 @@ def maj_article_depuis_telephone(ref, categorie, prix, par_carton, par_gros):
             "VALUES (?, ?, ?, ?, ?, ?)", (ref, categorie, prix, par_carton, par_gros, maintenant_ms)
         )
         return
-    nouveau = {
-        "categorie": categorie,
-        "prix": prix,
+    nouveau = {  # vide / 0 envoyé par un téléphone pas encore synchronisé : on garde la fiche
+        "categorie": categorie or a["categorie"],
+        "prix": prix or a["prix"],
         "par_carton": par_carton or a["par_carton"],
         "cartons_par_gros": par_gros or a["cartons_par_gros"],
     }
@@ -1818,9 +1818,30 @@ const MAGASIN = {{ emplacement|tojson }};
 const stockBas = a => a.stock_min > 0 && (a.stock || 0) <= a.stock_min;
 const enAlerte = a => a.recompter || stockBas(a);
 
+// categorie : null = écran des catégories, '*' = tous les articles, '⚠' = alertes, '' = sans catégorie
+const codeCat = c => encodeURIComponent(JSON.stringify(c));
+function dessinerAccueilCats() {
+  const groupes = new Map();
+  ARTICLES.forEach(a => { const c = a.categorie || ''; if (!groupes.has(c)) groupes.set(c, []); groupes.get(c).push(a); });
+  const cats = [...groupes.keys()].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y, 'fr'));
+  const alertes = ARTICLES.filter(enAlerte).length;
+  $('grille').innerHTML = cats.map(c => {
+      const l = groupes.get(c), photo = l.find(a => a.photo), nbA = l.filter(enAlerte).length;
+      return `<button class="tuile-cat" data-cat="${codeCat(c)}">
+        ${nbA ? `<span class="t-alerte">⚠ ${nbA}</span>` : ''}
+        ${photo ? `<img src="${photo.photo}" loading="lazy">` : `<span class="sans-photo">${icone(l[0])}</span>`}
+        <b>${c || 'Sans catégorie'}</b><span class="t-nom">${l.length} article${l.length > 1 ? 's' : ''}</span></button>`;
+    }).join('')
+    + `<button class="tuile-cat autre" data-cat="${codeCat('*')}"><span class="sans-photo">🗂️</span><b>Tous les articles</b>
+       <span class="t-nom">${ARTICLES.length} articles</span></button>`
+    + (alertes ? `<button class="tuile-cat alerte" data-cat="${codeCat('⚠')}"><span class="sans-photo">⚠️</span><b>Alertes stock</b>
+       <span class="t-nom">${alertes} article${alertes > 1 ? 's' : ''}</span></button>` : '');
+}
+
 function dessinerGrille() {
   const q = norm($('scan').value);
-  const liste = ARTICLES.filter(a => (categorie === null || (categorie === '⚠' ? enAlerte(a) : a.categorie === categorie)) &&
+  if (categorie === null && !q) { dessinerAccueilCats(); return; }   // premier écran : les catégories
+  const liste = ARTICLES.filter(a => (categorie === null || categorie === '*' || (categorie === '⚠' ? enAlerte(a) : (a.categorie || '') === categorie)) &&
      (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
   $('grille').innerHTML = liste.slice(0, 240).map((a, i) =>
     `<button class="tuile ${a.recompter ? 'recompter' : stockBas(a) ? 'bas' : ''}" data-ref="${encodeURIComponent(a.reference)}">
@@ -1836,9 +1857,11 @@ function dessinerCats() {
   const cats = [...new Set(ARTICLES.map(a => a.categorie).filter(Boolean))].sort();
   const nb = ARTICLES.filter(enAlerte).length;
   if (categorie === '⚠' && !nb) categorie = null;
-  $('cats').innerHTML = [null, ...cats].map(c =>
-    `<button class="${c === categorie ? 'actif' : ''}" data-cat="${c === null ? '' : encodeURIComponent(c)}">${c === null ? 'Tous' : c}</button>`).join('')
-    + (nb ? `<button class="alerte ${categorie === '⚠' ? 'actif' : ''}" data-cat="${encodeURIComponent('⚠')}">⚠ Alertes stock (${nb})</button>` : '');
+  if (ARTICLES.some(a => !a.categorie)) cats.push('');
+  $('cats').innerHTML = `<button class="${categorie === null ? 'actif' : ''}" data-cat="${codeCat(null)}">🗂️ Catégories</button>`
+    + [...cats, '*'].map(c =>
+    `<button class="${c === categorie ? 'actif' : ''}" data-cat="${codeCat(c)}">${c === '*' ? 'Tous' : c || 'Sans catégorie'}</button>`).join('')
+    + (nb ? `<button class="alerte ${categorie === '⚠' ? 'actif' : ''}" data-cat="${codeCat('⚠')}">⚠ Alertes stock (${nb})</button>` : '');
 }
 
 function total() { return panier.reduce((s, l) => s + l.prix * l.quantite, 0); }
@@ -1856,13 +1879,15 @@ function dessinerTicket() {
 }
 
 $('grille').addEventListener('click', e => {
+  const tc = e.target.closest('.tuile-cat');
+  if (tc) { categorie = JSON.parse(decodeURIComponent(tc.dataset.cat)); dessinerCats(); dessinerGrille(); $('grille').scrollTop = 0; return; }
   const t = e.target.closest('.tuile'); if (!t) return;
   ajouter(ARTICLES.find(a => a.reference === decodeURIComponent(t.dataset.ref)));
   $('scan').focus();
 });
 $('cats').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  categorie = b.dataset.cat ? decodeURIComponent(b.dataset.cat) : null;
+  categorie = JSON.parse(decodeURIComponent(b.dataset.cat));
   dessinerCats(); dessinerGrille();
 });
 $('lignes').addEventListener('click', e => {
@@ -1975,7 +2000,8 @@ $('valider').addEventListener('click', async () => {
   } catch (err) { alert('Vente non enregistrée : ' + err.message); }
   $('valider').disabled = false;
 });
-$('nouvelle').addEventListener('click', () => { $('voile').classList.remove('ouvert'); viderRecherche(); $('scan').focus(); });
+$('nouvelle').addEventListener('click', () => {           // client suivant : retour à l'écran des catégories
+  $('voile').classList.remove('ouvert'); categorie = null; dessinerCats(); viderRecherche(); $('scan').focus(); });
 
 // ---- transfert d'un emplacement vers le magasin
 let trArticle = null, trSource = null;
@@ -2065,7 +2091,7 @@ STYLE_CAISSE = """<style>
  .pos-cats button{padding:9px 16px;border-radius:999px;border:1px solid #c9d6e8;background:#fff;color:var(--bleu);
    font-weight:600;font-size:15px;cursor:pointer;font-family:inherit}
  .pos-cats button.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
- .pos-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;max-height:calc(100vh - 330px);
+ .pos-grille{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;max-height:calc(100vh - 330px);
    overflow:auto;padding:2px}
  .tuile{display:flex;flex-direction:column;align-items:center;gap:3px;background:#f8fafc;border:1px solid var(--bord);
    border-radius:12px;padding:10px 8px;cursor:pointer;font-family:inherit;text-align:center;min-height:170px;
@@ -2079,6 +2105,14 @@ STYLE_CAISSE = """<style>
  .t-stock{font-size:12px;color:var(--gris);background:#eef2f7;border-radius:999px;padding:1px 8px}
  .t-stock.vide{color:#fff;background:var(--rouge)}
  .tuile{position:relative}
+ .tuile-cat{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+   background:#fff;border:1px solid var(--bord);border-top:5px solid var(--bleu);border-radius:14px;padding:16px 10px;
+   cursor:pointer;font-family:inherit;min-height:190px;transition:transform .08s,box-shadow .15s}
+ .tuile-cat:hover{box-shadow:0 4px 14px #0f172a24} .tuile-cat:active{transform:scale(.97)}
+ .tuile-cat img,.tuile-cat .sans-photo{width:96px;height:96px;object-fit:cover;border-radius:12px}
+ .tuile-cat .sans-photo{font-size:48px}
+ .tuile-cat b{font-size:17px;line-height:1.2;text-align:center}
+ .tuile-cat.autre{border-top-color:var(--gris)} .tuile-cat.alerte{border-top-color:var(--rouge)}
  .tuile.bas{border:2px solid var(--orange);background:#fff8ee}
  .tuile.recompter{border:2px solid var(--rouge);background:#fff3f3}
  .t-alerte{position:absolute;top:6px;right:6px;font-size:11px;font-weight:700;color:#fff;background:var(--orange);

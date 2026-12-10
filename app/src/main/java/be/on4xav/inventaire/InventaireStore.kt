@@ -334,6 +334,14 @@ class InventaireStore(private val dossier: File) {
         noterSuppression(nom)
     }
 
+    /** Articles supprimés sur le serveur : retirés des fiches (les saisies déjà faites restent). */
+    @Synchronized
+    fun supprimerFiches(refs: List<String>) {
+        if (refs.isEmpty()) return
+        val m = fiches()
+        if (refs.any { m.remove(it) != null }) ecrireFiches(m)
+    }
+
     /** Nom (désignation) d'un article s'il est connu. */
     fun nom(reference: String): String = fiche(reference)?.nom.orEmpty()
 

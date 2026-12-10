@@ -158,6 +158,12 @@ def initialiser():
         """CREATE TABLE IF NOT EXISTS emplacements_renommages (
             id INTEGER PRIMARY KEY AUTOINCREMENT, ancien TEXT NOT NULL, nouveau TEXT NOT NULL)"""
     )
+    # Articles supprimés : transmis aux téléphones pour qu'ils les retirent aussi
+    c.execute("CREATE TABLE IF NOT EXISTS articles_supprimes (reference TEXT PRIMARY KEY, quand INTEGER NOT NULL)")
+    c.execute(
+        """CREATE TRIGGER IF NOT EXISTS article_recree AFTER INSERT ON articles
+           BEGIN DELETE FROM articles_supprimes WHERE reference = NEW.reference; END"""
+    )
     c.execute("INSERT OR IGNORE INTO categories (nom) SELECT DISTINCT categorie FROM saisies WHERE categorie != ''")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
@@ -316,14 +322,18 @@ def api_articles():
     lignes = db().execute(
         "SELECT * FROM articles WHERE modifie > ? ORDER BY modifie", (depuis,)
     ).fetchall()
-    version = db().execute("SELECT COALESCE(MAX(modifie), 0) FROM articles").fetchone()[0]
+    version = db().execute(
+        "SELECT MAX((SELECT COALESCE(MAX(modifie), 0) FROM articles), "
+        "(SELECT COALESCE(MAX(quand), 0) FROM articles_supprimes))").fetchone()[0]
+    supprimes = [r[0] for r in db().execute("SELECT reference FROM articles_supprimes WHERE quand > ?", (depuis,))]
     try:
         depuis_ren = int(request.args.get("renommages_depuis", "0"))
     except ValueError:
         depuis_ren = 0
     renommages = [dict(r) for r in db().execute(
         "SELECT id, ancien, nouveau FROM emplacements_renommages WHERE id > ? ORDER BY id", (depuis_ren,))]
-    return jsonify(version=version, articles=[dict(r) for r in lignes], categories=liste_categories(),
+    return jsonify(version=version, articles=[dict(r) for r in lignes], supprimes=supprimes,
+                   categories=liste_categories(),
                    emplacements=liste_emplacements(), renommages=renommages)
 
 
@@ -676,14 +686,22 @@ PAGE_ARTICLES = """
    <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
    {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
   </select> <button>OK</button></form>
- <div class="boutons"><a href="{{ url_for('article', ref='') }}">+ Nouvel article</a></div>
- <table><tr><th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
+ <div class="boutons"><a href="{{ url_for('article', ref='') }}">+ Nouvel article</a>
+  <form id="selection" method="post" action="/articles/supprimer" style="display:inline"
+        onsubmit="var n=document.querySelectorAll('input[name=refs]:checked').length;
+                  if(!n){alert('Cochez d\\'abord les articles à supprimer.');return false;}
+                  return confirm('Supprimer définitivement '+n+' article(s) ?');">
+   <button class="petit rouge" style="padding:8px 12px">🗑 Supprimer les articles cochés</button></form></div>
+ <table><tr><th><input type="checkbox" title="Tout cocher"
+   onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
+  <th>Référence</th><th>Nom</th><th>Catégorie</th><th>Prix / pièce</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
- {% for a in liste %}<tr><td><a class="lien" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
+ {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
+  <td><a class="lien" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a></td>
   <td>{{ a.nom }}</td><td>{{ a.categorie }}</td><td class="n">{% if a.prix %}{{ euros(a.prix) }}{% endif %}</td>
   <td>{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
   <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
- {% else %}<tr><td colspan="7">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+ {% else %}<tr><td colspan="8">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
  <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.</p>
 </main></body></html>"""
@@ -720,6 +738,10 @@ PAGE_ARTICLE = """
   <p class="nom">La catégorie et le prix sont aussi appliqués aux saisies de l'inventaire en cours.
    Les téléphones récupèrent la fiche automatiquement.</p>
  </form>
+ {% if a.reference %}<form method="post" action="{{ url_for('article_supprimer', ref=a.reference) }}"
+   onsubmit="return confirm(this.dataset.msg);" style="margin-top:18px"
+   data-msg="Supprimer définitivement l'article {{ a.reference }} ?{% if saisies %}&#10;Ses {{ saisies|length }} saisie(s) de l'inventaire en cours sont gardées.{% endif %}">
+  <button class="petit rouge" style="padding:9px 14px">🗑 Supprimer cet article</button></form>{% endif %}
  {% if saisies %}<h3>Saisies de l'inventaire en cours</h3>
  <table><tr><th>Date</th><th>Emplacement</th><th>Quantité</th><th>Pièces</th><th>Valeur</th><th>Téléphone</th></tr>
  {% for s in saisies %}<tr><td>{{ s.date }}</td><td>{{ s.emplacement }}</td>
@@ -729,6 +751,31 @@ PAGE_ARTICLE = """
  <p class="nom">Pour corriger une quantité comptée, faites-le sur le téléphone (appui court sur la ligne) :
   c'est lui qui fait foi pour les saisies.</p>{% endif %}
 </main></body></html>"""
+
+
+def supprimer_articles(refs):
+    """Supprime des fiches articles (les saisies déjà comptées sont gardées) et prévient les téléphones."""
+    maintenant_ms = int(time.time() * 1000)
+    n = 0
+    for ref in refs:
+        if db().execute("DELETE FROM articles WHERE reference = ?", (ref,)).rowcount:
+            db().execute("INSERT OR REPLACE INTO articles_supprimes (reference, quand) VALUES (?, ?)", (ref, maintenant_ms))
+            n += 1
+    db().commit()
+    return n
+
+
+@app.post("/article/<path:ref>/supprimer")
+def article_supprimer(ref):
+    n = supprimer_articles([ref])
+    return redirect(url_for("articles", ok=f"Article {ref} supprimé ✓" if n else f"Article {ref} introuvable"))
+
+
+@app.post("/articles/supprimer")
+def articles_supprimer():
+    refs = request.form.getlist("refs")
+    n = supprimer_articles(refs)
+    return redirect(url_for("articles", ok=f"{n} article(s) supprimé(s) ✓"))
 
 
 @app.get("/articles")

@@ -2682,6 +2682,9 @@ PAGE_STOCK = """
    <td>{{ m.emplacement or "—" }}</td><td class="n"><b>{{ '%+d'|format(m.quantite) }}</b></td>
    <td>{% if m.type == 'vente' %}<a class="lien" href="/caisse/ticket/{{ m.vente }}" target="_blank">vente n° {{ m.vente }}</a>
     {% elif m.type == 'transfert' %}🔁 transfert {{ 'vers' if m.quantite < 0 else 'depuis' }} « {{ m.autre or '—' }} »
+     <form method="post" action="/transfert/{{ m.id }}/annuler" style="display:inline"
+       onsubmit="return confirm('Annuler ce transfert ? Il sera effacé comme s’il n’avait jamais eu lieu.');">
+       <button class="petit rouge" style="padding:2px 8px;font-size:12px">Annuler</button></form>
     {% else %}annulation vente n° {{ m.vente }}{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="rien">Aucun mouvement depuis le début de l'inventaire</td></tr>{% endfor %}
   </table></div></section>
@@ -2775,11 +2778,14 @@ PAGE_TRANSFERT = """
   </table></section>{% endif %}
  <section class="bloc"><div class="bloc-titre"><h3>Derniers transferts</h3><span class="compte">{{ transferts|length }}</span></div>
   <div class="defile"><table>
-  <tr><th>Date</th><th>Article</th><th>Depuis</th><th>Vers</th><th class="n">Pièces</th></tr>
+  <tr><th>Date</th><th>Article</th><th>Depuis</th><th>Vers</th><th class="n">Pièces</th><th></th></tr>
   {% for t in transferts %}<tr><td class="nom">{{ t.date[8:10] }}/{{ t.date[5:7] }} {{ t.date[11:16] }}</td>
    <td><a class="lien ref-code" href="/article/{{ t.reference }}">{{ t.reference }}</a></td>
-   <td>📍 {{ t.emplacement or "—" }}</td><td>📍 {{ t.autre or "—" }}</td><td class="n"><b>{{ -t.quantite }}</b></td></tr>
-  {% else %}<tr><td colspan="5" class="rien">Aucun transfert depuis le début de l'inventaire</td></tr>{% endfor %}
+   <td>📍 {{ t.emplacement or "—" }}</td><td>📍 {{ t.autre or "—" }}</td><td class="n"><b>{{ -t.quantite }}</b></td>
+   <td><form method="post" action="/transfert/{{ t.id }}/annuler" style="display:inline"
+     onsubmit="return confirm('Annuler ce transfert ({{ -t.quantite }} pcs de {{ t.reference|e }}) ? Il sera effacé comme s’il n’avait jamais eu lieu.');">
+     <button class="petit rouge">Annuler</button></form></td></tr>
+  {% else %}<tr><td colspan="6" class="rien">Aucun transfert depuis le début de l'inventaire</td></tr>{% endfor %}
   </table></div></section>
  <script>
  const MAGASIN = {{ magasin|tojson }};
@@ -2829,6 +2835,27 @@ PAGE_TRANSFERT = """
  if (MAGASIN) appliquerSens(sens()); else if (document.getElementById('tr-ref').value) infoTransfert();
  </script>
 </main></body></html>"""
+
+
+@app.post("/transfert/<int:mid>/annuler")
+def transfert_annuler(mid):
+    """Efface un transfert (les deux mouvements : sortie et entrée), comme s'il n'avait pas eu lieu."""
+    m = db().execute("SELECT * FROM mouvements WHERE id = ? AND type = 'transfert'", (mid,)).fetchone()
+    if m is None:
+        return redirect(url_for("page_transfert", err="Transfert introuvable (déjà annulé ?)."))
+    # l'autre moitié a été enregistrée juste avant ou juste après, en sens inverse
+    autre = db().execute(
+        "SELECT id FROM mouvements WHERE id IN (?, ?) AND type = 'transfert' AND reference = ? AND quantite = ? "
+        "AND emplacement = ? AND autre = ? AND date = ?",
+        (mid - 1, mid + 1, m["reference"], -m["quantite"], m["autre"], m["emplacement"], m["date"])).fetchone()
+    ids = [mid] + ([autre[0]] if autre else [])
+    db().execute(f"DELETE FROM mouvements WHERE id IN ({','.join('?' * len(ids))})", ids)
+    db().commit()
+    source, dest = (m["emplacement"], m["autre"]) if m["quantite"] < 0 else (m["autre"], m["emplacement"])
+    retour = request.referrer if request.referrer and "/stock" in request.referrer else url_for("page_transfert")
+    retour = retour.split("?")[0]
+    return redirect(retour + "?ok=" + quote(f"Transfert annulé : {abs(m['quantite'])} pcs de {m['reference']} "
+                                           f"(« {source or '—'} » → « {dest or '—'} ») ✓"))
 
 
 @app.get("/transfert")

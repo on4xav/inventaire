@@ -1195,13 +1195,31 @@ PAGE_ARTICLES = """
     {% for c in categories %}<option value="{{ c }}" {% if cat == c %}selected{% endif %}>{{ c or "(sans catégorie)" }}</option>{% endfor %}
    </select> <button class="petit">Filtrer</button></form>
   <span class="espace"></span>
-  <div class="boutons"><a href="{{ url_for('article', ref='') }}">＋ Nouvel article</a>
+  <div class="boutons"><button type="button" class="bascule-edition" id="bascule-edition">✎ Modifier dans le tableau</button>
+   <a href="{{ url_for('article', ref='') }}">＋ Nouvel article</a>
    <form id="selection" method="post" action="/articles/supprimer" style="display:inline"
          onsubmit="var n=document.querySelectorAll('input[name=refs]:checked').length;
                    if(!n){alert('Cochez d\\'abord les articles à supprimer.');return false;}
                    return confirm('Supprimer définitivement '+n+' article(s) ?');">
     <button class="danger">🗑 Supprimer les articles cochés</button></form></div>
  </div>
+ <form class="lot" id="lot" method="post" action="/articles/modifier-lot">
+  <b>Pour les articles cochés :</b>
+  <select name="champ" id="lot-champ">
+   <option value="categorie">Catégorie</option><option value="emplacement">Emplacement habituel</option>
+   <option value="prix_vente">Prix de vente</option><option value="prix">Prix d'achat</option>
+   <option value="par_carton">Pièces par carton</option><option value="cartons_par_gros">Cartons par gros carton</option>
+   <option value="par_palette">Colis par palette</option><option value="stock_min">Stock minimum</option>
+  </select>
+  <select name="valeur_categorie" class="lot-v" data-pour="categorie"><option value="">(aucune)</option>
+   {% for c in categories if c %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
+  <select name="valeur_emplacement" class="lot-v" data-pour="emplacement"><option value="">(aucun)</option>
+   {% for e in emplacements %}<option value="{{ e }}">{{ e }}</option>{% endfor %}</select>
+  <input name="valeur" class="lot-v" data-pour="autre" placeholder="valeur" style="width:110px" inputmode="decimal">
+  <input type="hidden" name="retour" value="{{ request.full_path }}">
+  <button class="petit plein">Appliquer</button>
+  <span class="nom">Cochez des lignes (ou tout, case en haut à gauche).</span>
+ </form>
  </div>
  <script>
  (function () {   // hauteurs réelles (le menu peut passer sur deux lignes, le logo varie)
@@ -1213,20 +1231,101 @@ PAGE_ARTICLES = """
  </script>
  <table class="fixe"><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
-  <th>Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th>Conditionnement</th>
-  <th>Emplacement habituel</th><th>Compté (inventaire en cours)</th></tr>
+  <th class="ed-cache">Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th>Conditionnement</th>
+  <th>Emplacement habituel</th><th class="ed-seul n">Stock min.</th><th class="ed-cache">Compté (inventaire en cours)</th></tr>
  {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
-  <td>{% if photos.get(a.reference) %}<img class="mini" src="{{ photos[a.reference] }}" loading="lazy">{% endif %}</td>
+  <td class="ed-cache">{% if photos.get(a.reference) %}<img class="mini" src="{{ photos[a.reference] }}" loading="lazy">{% endif %}</td>
   <td><a class="lien ref-code" href="{{ url_for('article', ref=a.reference) }}">{{ a.reference }}</a>
    {% if a.code_barre %}<div class="nom" style="font-family:monospace">▮▯▮ {{ a.code_barre }}</div>{% endif %}</td>
-  <td>{{ a.nom }}</td><td>{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</td>
-  <td class="n">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</td>
-  <td class="n">{% if a.prix_vente %}<b>{{ euros(a.prix_vente) }}</b>{% else %}<span class="vide">—</span>{% endif %}</td>
-  <td>{% if a.par_palette %}{{ a.par_palette }} {{ 'gros ctn' if a.cartons_par_gros else 'ctn' }}/pal. · {% endif %}{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</td>
-  <td>{{ a.emplacement }}</td><td class="n">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
- {% else %}<tr><td colspan="10">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+  <td><span class="aff">{{ a.nom }}</span><input class="ed" data-ref="{{ a.reference }}" data-champ="nom" value="{{ a.nom }}" style="min-width:150px"></td>
+  <td><span class="aff">{% if a.categorie %}<span class="puce">{{ a.categorie }}</span>{% endif %}</span>
+   <select class="ed" data-ref="{{ a.reference }}" data-champ="categorie"><option value="">(aucune)</option>
+    {% for c in categories if c %}<option value="{{ c }}" {% if a.categorie == c %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></td>
+  <td class="n"><span class="aff">{% if a.prix %}{{ euros(a.prix) }}{% else %}<span class="vide">—</span>{% endif %}</span>
+   <input class="ed num" data-ref="{{ a.reference }}" data-champ="prix" value="{{ ('%.4f'|format(a.prix)).rstrip('0').rstrip('.').replace('.', ',') if a.prix else '' }}" inputmode="decimal"></td>
+  <td class="n"><span class="aff">{% if a.prix_vente %}<b>{{ euros(a.prix_vente) }}</b>{% else %}<span class="vide">—</span>{% endif %}</span>
+   <input class="ed num" data-ref="{{ a.reference }}" data-champ="prix_vente" value="{{ ('%.2f'|format(a.prix_vente)).replace('.', ',') if a.prix_vente else '' }}" inputmode="decimal"></td>
+  <td><span class="aff">{% if a.par_palette %}{{ a.par_palette }} {{ 'gros ctn' if a.cartons_par_gros else 'ctn' }}/pal. · {% endif %}{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</span>
+   <span class="ed cond"><label>pcs/ctn<input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric"></label>
+    <label>ctn/gros<input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric"></label>
+    <label>colis/pal<input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="par_palette" value="{{ a.par_palette or '' }}" inputmode="numeric"></label></span></td>
+  <td><span class="aff">{{ a.emplacement }}</span>
+   <select class="ed" data-ref="{{ a.reference }}" data-champ="emplacement"><option value="">(aucun)</option>
+    {% for e in emplacements %}<option value="{{ e }}" {% if a.emplacement == e %}selected{% endif %}>{{ e }}</option>{% endfor %}
+    {% if a.emplacement and a.emplacement not in emplacements %}<option value="{{ a.emplacement }}" selected>{{ a.emplacement }}</option>{% endif %}</select></td>
+  <td class="ed-seul n"><input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="stock_min" value="{{ a.stock_min or '' }}" inputmode="numeric"></td>
+  <td class="n ed-cache">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
+ {% else %}<tr><td colspan="11">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
- <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.</p>
+ <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.
+  <span class="ed-seul-inline">Mode modification : chaque case est enregistrée dès qu'on la quitte (vert = enregistré).
+  Entrée = case du dessous.</span></p>
+ <style>
+  .ed, .ed-seul, .ed-seul-inline, .lot{display:none}
+  body.edition .ed{display:inline-block} body.edition .aff{display:none}
+  body.edition .ed-seul{display:table-cell} body.edition .ed-seul-inline{display:inline} body.edition .lot{display:flex}
+  body.edition th.ed-seul{display:table-cell} body.edition .ed-cache{display:none}
+  input.ed, select.ed{font:inherit;font-size:14px;padding:5px 7px;border:1px solid #c9d6e8;border-radius:7px;background:#fff;max-width:100%}
+  input.ed.num{width:84px;text-align:right} input.ed.petitnum{width:58px}
+  .cond{white-space:nowrap} .cond label{display:inline-flex;flex-direction:column;font-size:10.5px;color:var(--gris);margin-right:4px}
+  .ed.ok{border-color:var(--vert);background:#e8f5e9;transition:background .6s} .ed.ko{border-color:var(--rouge);background:#fdecea}
+  .ed.enregistre{border-color:var(--bleu)}
+  .lot{gap:8px;align-items:center;flex-wrap:wrap;background:#fff;border-radius:12px;padding:10px 14px;margin-top:10px;box-shadow:var(--ombre)}
+  .lot select,.lot input{font:inherit;font-size:14px;padding:6px 8px;border:1px solid #c9d6e8;border-radius:8px}
+  .bascule-edition{font:inherit;font-weight:700;border:1px solid var(--bleu);background:#fff;color:var(--bleu);border-radius:10px;
+    padding:9px 14px;cursor:pointer;margin-right:6px}
+  body.edition .bascule-edition{background:var(--bleu);color:#fff}
+ </style>
+ <script>
+ (function () {
+   const corps = document.body, bouton = document.getElementById('bascule-edition');
+   const memo = { get() { try { return localStorage.getItem('articles-edition') === '1'; } catch (e) { return false; } },
+                  set(v) { try { localStorage.setItem('articles-edition', v ? '1' : '0'); } catch (e) {} } };
+   function mode(actif) { corps.classList.toggle('edition', actif); memo.set(actif);
+     bouton.textContent = actif ? '✔ Terminer les modifications' : '✎ Modifier dans le tableau';
+     window.dispatchEvent(new Event('resize')); }
+   bouton.addEventListener('click', () => mode(!corps.classList.contains('edition')));
+   mode(memo.get());
+   // enregistrement case par case
+   document.querySelectorAll('.ed[data-champ]').forEach(el => {
+     el.dataset.initial = el.value;
+     const envoyer = async () => {
+       if (el.value === el.dataset.initial) return;
+       el.classList.remove('ok', 'ko'); el.classList.add('enregistre');
+       try {
+         const r = await fetch('/api/article/' + encodeURIComponent(el.dataset.ref) + '/champ', {method: 'POST',
+           headers: {'Content-Type': 'application/json'}, body: JSON.stringify({champ: el.dataset.champ, valeur: el.value})});
+         const d = await r.json();
+         el.classList.remove('enregistre');
+         if (!d.ok) throw new Error(d.erreur || 'erreur');
+         if (d.valeur !== undefined && el.tagName === 'INPUT') el.value = d.valeur;
+         el.dataset.initial = el.value; el.title = '';
+         el.classList.add('ok'); setTimeout(() => el.classList.remove('ok'), 1500);
+       } catch (e) { el.classList.remove('enregistre'); el.classList.add('ko'); el.title = e.message; }
+     };
+     el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'blur', envoyer);
+     if (el.tagName === 'INPUT') el.addEventListener('keydown', e => {
+       if (e.key === 'Enter') {   // case du dessous, comme dans un tableur
+         e.preventDefault();
+         const tous = [...document.querySelectorAll('.ed[data-champ="' + el.dataset.champ + '"]')];
+         const suivant = tous[tous.indexOf(el) + 1];
+         if (suivant) { suivant.focus(); suivant.select && suivant.select(); } else el.blur();
+       } else if (e.key === 'Escape') { el.value = el.dataset.initial; el.blur(); }
+     });
+   });
+   // modification en lot
+   const champ = document.getElementById('lot-champ');
+   const majLot = () => document.querySelectorAll('.lot-v').forEach(v => {
+     const pour = v.dataset.pour; v.style.display = (pour === champ.value || (pour === 'autre' && !['categorie', 'emplacement'].includes(champ.value))) ? '' : 'none'; });
+   champ.addEventListener('change', majLot); majLot();
+   document.getElementById('lot').addEventListener('submit', e => {
+     const refs = [...document.querySelectorAll('input[name=refs]:checked')].map(c => c.value);
+     if (!refs.length) { e.preventDefault(); alert('Cochez d’abord les articles à modifier.'); return; }
+     if (!confirm('Modifier ' + refs.length + ' article(s) ?')) { e.preventDefault(); return; }
+     refs.forEach(r => { const i = document.createElement('input'); i.type = 'hidden'; i.name = 'refs'; i.value = r; e.target.appendChild(i); });
+   });
+ })();
+ </script>
 </main></body></html>"""
 
 PAGE_ARTICLE = """
@@ -1397,9 +1496,89 @@ def articles():
     categories = liste_categories() + [""]
     return render_template_string(
         entete("Articles", "articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
-        categories=categories, euros=euros, message=request.args.get("ok"),
+        categories=categories, euros=euros, message=request.args.get("ok"), emplacements=liste_emplacements(),
         photos={a["reference"]: u for a in liste if a["photo"] and (u := url_photo_article(a["photo"]))},
     )
+
+
+CHAMPS_MODIFIABLES = {"nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros", "par_palette",
+                      "stock_min", "emplacement"}
+
+
+def valeur_champ(champ, brut):
+    """Vérifie et convertit une valeur saisie dans le tableau. -> (valeur, texte à réafficher) ; ValueError si invalide."""
+    brut = (brut or "").strip()
+    if champ == "nom":
+        return brut[:120], brut[:120]
+    if champ == "categorie":
+        if brut and brut not in liste_categories():
+            raise ValueError("catégorie inconnue")
+        return brut, brut
+    if champ == "emplacement":
+        return brut[:60], brut[:60]
+    if champ in ("prix", "prix_vente"):
+        v = float(brut.replace("€", "").replace(" ", "").replace(",", ".") or 0)
+        if v < 0:
+            raise ValueError("prix négatif")
+        v = round(v, 4 if champ == "prix" else 2)
+        txt = ("%.4f" % v).rstrip("0").rstrip(".").replace(".", ",") if champ == "prix" else ("%.2f" % v).replace(".", ",")
+        return v, (txt if v else "")
+    v = int(brut or 0)  # quantités
+    if v < 0:
+        raise ValueError("nombre négatif")
+    return v, (str(v) if v else "")
+
+
+def appliquer_champ(ref, champ, valeur):
+    db().execute(f"UPDATE articles SET {champ} = ?, modifie = ? WHERE reference = ?",
+                 (valeur, int(time.time() * 1000), ref))
+    if champ in ("categorie", "prix"):  # comme sur la fiche : la valorisation de l'inventaire en cours suit
+        db().execute(f"UPDATE saisies SET {champ} = ? WHERE reference = ? AND inventaire = ?",
+                     (valeur, ref, inventaire_actif()["id"]))
+
+
+@app.post("/api/article/<path:ref>/champ")
+def api_article_champ(ref):
+    d = request.get_json(silent=True) or {}
+    champ = d.get("champ")
+    if champ not in CHAMPS_MODIFIABLES:
+        return jsonify(ok=False, erreur="champ non modifiable"), 400
+    if not db().execute("SELECT 1 FROM articles WHERE reference = ?", (ref,)).fetchone():
+        return jsonify(ok=False, erreur="article introuvable"), 404
+    try:
+        valeur, texte = valeur_champ(champ, str(d.get("valeur", "")))
+    except ValueError as e:
+        return jsonify(ok=False, erreur=str(e) if "could not" not in str(e) and "invalid literal" not in str(e)
+                       else "nombre invalide"), 400
+    appliquer_champ(ref, champ, valeur)
+    db().commit()
+    return jsonify(ok=True, valeur=texte)
+
+
+@app.post("/articles/modifier-lot")
+def articles_modifier_lot():
+    f = request.form
+    champ = f.get("champ")
+    refs = f.getlist("refs")
+    retour = f.get("retour") or url_for("articles")
+    if not retour.startswith("/articles"):
+        retour = url_for("articles")
+    chemin, _, requete = retour.partition("?")   # sans l'ancien message
+    garder = [(k, v) for k, v in urllib.parse.parse_qsl(requete) if k != "ok"]
+    retour = chemin + ("?" + urllib.parse.urlencode(garder) if garder else "")
+    if champ not in CHAMPS_MODIFIABLES or not refs:
+        return redirect(retour)
+    brut = f.get("valeur_" + champ) if champ in ("categorie", "emplacement") else f.get("valeur")
+    try:
+        valeur, _ = valeur_champ(champ, brut)
+    except ValueError:
+        sep = "&" if "?" in retour else "?"
+        return redirect(retour + sep + "ok=" + quote("⚠ Valeur invalide : rien n'a été modifié."))
+    for ref in refs:
+        appliquer_champ(ref, champ, valeur)
+    db().commit()
+    sep = "&" if "?" in retour.rstrip("?") else "?"
+    return redirect(retour.rstrip("?") + sep + "ok=" + quote(f"{len(refs)} article(s) modifié(s) ✓"))
 
 
 @app.route("/article/", defaults={"ref": ""}, methods=["GET", "POST"])

@@ -86,3 +86,20 @@ Ouvrir `http://inventaire.local:5000/mobile` dans Safari, puis Partager → « S
 Même déroulé que l'appli Android : emplacement → article → quantité, scan du code-barres par photo,
 photo du produit, « remplacer / ajouter », recomptages. Les saisies non envoyées restent sur le téléphone
 et partent dès que le Raspberry répond.
+
+## Tunnel dépôt ⇄ magasin (WireGuard via le VPS, aucun port ouvert sur les box)
+
+Le Raspberry (dépôt) et le routeur du magasin appellent tous les deux le VPS ; dans le tunnel :
+VPS = 10.66.0.1, Raspberry = 10.66.0.2, routeur du magasin = 10.66.0.3.
+Au magasin, le serveur s'ouvre à `http://10.66.0.2:5000`.
+
+1. Sur le VPS : `sudo bash vps.sh` → affiche la clé publique du VPS et son adresse publique.
+2. Sur le Raspberry : `sudo bash ~/inventaire/serveur/tunnel/raspberry.sh <adresse_VPS> <clé_publique_VPS>`
+   → affiche la clé publique du Raspberry et la commande à lancer sur le VPS.
+3. Sur le VPS : `sudo bash vps.sh ajouter raspberry <clé_publique_Raspberry> 10.66.0.2`
+4. Test sur le Raspberry : `ping -c 3 10.66.0.1`
+
+Récupérer vps.sh sur le VPS :
+`curl -sSLO https://raw.githubusercontent.com/on4xav/inventaire/main/serveur/tunnel/vps.sh`
+
+Aucune clé dans le dépôt : chaque machine crée la sienne et ne transmet que sa clé publique.

@@ -787,9 +787,24 @@ PAGE = """<!doctype html>
  /* ---- formulaires et autres pages ---- */
  select{font-size:15px;padding:8px 10px;border:1px solid #c9d3df;border-radius:9px;background:#fff;font-family:inherit;color:var(--texte)}
  input,textarea{font-family:inherit}
- .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:start}
+ .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;align-items:start}
  .carte-maint{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:var(--ombre)}
  .carte-maint.zone-danger{border-top:5px solid var(--rouge)}
+ /* Maintenance en tuiles : fermées = titre + résumé ; ouverte = pleine largeur */
+ .cartes .carte-maint{padding:0;overflow:hidden;transition:box-shadow .15s}
+ .cartes .carte-maint:not(.ouverte):hover{box-shadow:0 6px 18px #0f172a24}
+ .cartes .carte-maint.ouverte{grid-column:1 / -1}
+ .cartes.tuiles{align-items:stretch;grid-auto-flow:row dense}
+ .cartes.tuiles .carte-maint:not(.ouverte){display:flex} .cartes.tuiles .carte-maint:not(.ouverte) .tete-maint{height:100%}
+ .tete-maint{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto;column-gap:10px;width:100%;
+   text-align:left;background:none;border:0;padding:16px 18px;cursor:pointer;font-family:inherit;color:var(--texte)}
+ .titre-maint{font-size:17px;font-weight:800}
+ .resume-maint{grid-row:2;font-size:13.5px;color:var(--gris);margin-top:3px}
+ .chevron{grid-row:1 / 3;grid-column:2;align-self:center;font-size:26px;color:var(--bleu);transition:transform .15s}
+ .carte-maint.ouverte .chevron{transform:rotate(90deg)}
+ .corps-maint{display:none;padding:0 20px 18px;border-top:1px solid var(--bord)}
+ .corps-maint > :first-child{margin-top:14px}
+ .carte-maint.ouverte .corps-maint{display:block}
  .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
  .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
    white-space:pre-wrap;word-break:break-all;margin:8px 0}
@@ -3015,8 +3030,8 @@ def stock_csv():
 
 PAGE_MAINTENANCE = """
  {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
- <div class="cartes">
-  <div class="carte-maint">
+ <div class="cartes tuiles">
+  <div class="carte-maint" id="logo" data-resume="{{ 'Logo en place' if logo else 'Aucun logo' }}">
    <h3>🖼️ Logo</h3>
    <p class="nom">Affiché en haut à droite de toutes les pages. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
    <div class="apercu">{% if logo %}<img src="{{ logo }}" alt="Logo actuel">{% else %}Aucun logo{% endif %}</div>
@@ -3027,7 +3042,7 @@ PAGE_MAINTENANCE = """
    {% if logo %}<form method="post" action="/maintenance/logo/supprimer" style="margin-top:8px"
          onsubmit="return confirm('Retirer le logo ?');"><button class="petit rouge">Retirer le logo</button></form>{% endif %}
   </div>
-  <div class="carte-maint">
+  <div class="carte-maint" id="articles-csv" data-resume="{{ nb_articles }} article(s) · fichier CSV / Excel">
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
     <b>reference</b> (obligatoire), nom, categorie, prix (achat), prix_vente, par_carton, cartons_par_gros,
@@ -3041,14 +3056,14 @@ PAGE_MAINTENANCE = """
       href="/maintenance/articles.csv">⬇ Exporter tous les articles ({{ nb_articles }})</a></p>
    <p class="nom">Astuce : exportez, complétez les prix dans Excel, puis réimportez le fichier.</p>
   </div>
-  <div class="carte-maint">
+  <div class="carte-maint" id="emplacements" data-resume="{{ nb_emplacements }} emplacement(s)">
    <h3>📍 Emplacements</h3>
    <p class="nom">Liste des emplacements (rayons, étagères…) proposés sur les téléphones à l'étape ① de l'inventaire.</p>
    <div class="apercu" style="height:auto;padding:14px;font-size:15px;color:#1d2733">
     {{ nb_emplacements }} emplacement(s) défini(s)</div>
    <a class="gros" style="display:inline-block;text-decoration:none;margin-top:4px" href="/emplacements">⚙ Configurer les emplacements</a>
   </div>
-  <div class="carte-maint">
+  <div class="carte-maint" id="caisse" data-resume="Magasin : {{ empl_caisse or 'non défini' }}">
    <h3>🛒 Caisse</h3>
    <p class="nom">Emplacement où se trouve la caisse : chaque vente retire les pièces vendues du stock de cet
     emplacement (et une vente annulée les remet).</p>
@@ -3062,7 +3077,7 @@ PAGE_MAINTENANCE = """
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
   </div>
-  <div class="carte-maint">
+  <div class="carte-maint" id="site-articles" data-resume="Ajouter les articles du catalogue en ligne">
    <h3>🌐 Articles du site cliteur.be</h3>
    <p class="nom">Lit le catalogue en ligne et <b>crée les articles</b> qui manquent : référence, nom, catégorie
     (rubrique du site), pièces par carton et photo. Les fiches existantes ne sont complétées que là où elles sont vides ;
@@ -3075,7 +3090,7 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">🌐 Ajouter les articles du site</button>
    </form>
   </div>
-  <div class="carte-maint">
+  <div class="carte-maint" id="site-photos" data-resume="Photos des articles depuis le site">
    <h3>🌐 Photos du site cliteur.be</h3>
    <p class="nom">Va lire le catalogue en ligne et met sur chaque article la photo du site qui porte la même référence
     (Réf. NV1 → article NV1). Les descriptions ne sont pas modifiées.</p>
@@ -3086,7 +3101,7 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">🌐 Récupérer les photos</button>
    </form>
   </div>
-  <div class="carte-maint" id="sauvegardes">
+  <div class="carte-maint" id="sauvegardes" data-resume="{{ ('Dernière : ' ~ sauvegardes[0].date) if sauvegardes else 'Aucune sauvegarde' }}">
    <h3>💾 Sauvegardes</h3>
    <p class="nom">Une sauvegarde contient <b>tout</b> : articles, stock, inventaires, ventes, réglages, photos et logo.
     Une sauvegarde automatique est faite <b>chaque jour</b> (les {{ 14 }} dernières sont gardées sur le Raspberry).
@@ -3111,7 +3126,7 @@ PAGE_MAINTENANCE = """
      <button class="petit rouge plein-rouge">♻ Restaurer</button>
     </form></details>
   </div>
-  <div class="carte-maint" id="tunnel">
+  <div class="carte-maint" id="tunnel" data-resume="{% if not tunnel.acces %}À activer{% elif tunnel.actif and tunnel.recent %}● Connecté{% elif tunnel.actif %}● En attente du VPS{% elif tunnel.configure %}Désactivé{% else %}Pas configuré{% endif %}">
    <h3>🔐 Tunnel vers le magasin (WireGuard)</h3>
    {% if not tunnel.acces %}
    <p class="nom">Pour que cette page puisse configurer le tunnel, lancez <b>une seule fois</b> en SSH sur le Raspberry :</p>
@@ -3146,7 +3161,7 @@ PAGE_MAINTENANCE = """
    </form>{% endif %}
    {% endif %}
   </div>
-  <div class="carte-maint zone-danger">
+  <div class="carte-maint zone-danger" id="remise-zero" data-resume="Protégé par mot de passe">
    <h3>🧹 Remettre le stock à zéro</h3>
    {% if not mdp_defini %}
    <p class="nom">Protégé par un mot de passe. Choisissez-le d'abord (4 caractères minimum) : il sera demandé à chaque remise à zéro.</p>
@@ -3174,8 +3189,34 @@ PAGE_MAINTENANCE = """
     </form></details>
    {% endif %}
   </div>
-  <div class="carte-maint avenir"><h3>➕ Autres fonctions</h3><p>D'autres outils de maintenance viendront ici.</p></div>
  </div>
+ <script>
+ // Tuiles : seul le titre est visible ; un clic déplie la carte (une seule ouverte à la fois)
+ (function () {
+   const cartes = [...document.querySelectorAll('.cartes > .carte-maint')];
+   const memo = { get() { try { return sessionStorage.getItem('maint-ouverte'); } catch (e) { return null; } },
+                  set(v) { try { v ? sessionStorage.setItem('maint-ouverte', v) : sessionStorage.removeItem('maint-ouverte'); } catch (e) {} } };
+   cartes.forEach(c => {
+     const h = c.querySelector('h3'); if (!h) return;
+     const corps = document.createElement('div'); corps.className = 'corps-maint';
+     while (h.nextSibling) corps.appendChild(h.nextSibling);
+     c.appendChild(corps);
+     const tete = document.createElement('button'); tete.type = 'button'; tete.className = 'tete-maint';
+     tete.innerHTML = '<span class="titre-maint"></span><span class="resume-maint"></span><span class="chevron">›</span>';
+     tete.querySelector('.titre-maint').textContent = h.textContent;
+     tete.querySelector('.resume-maint').textContent = c.dataset.resume || '';
+     h.replaceWith(tete);
+     tete.addEventListener('click', () => ouvrir(c.classList.contains('ouverte') ? null : c, true));
+   });
+   function ouvrir(carte, defiler) {
+     cartes.forEach(c => c.classList.toggle('ouverte', c === carte));
+     memo.set(carte ? carte.id : null);
+     if (carte && defiler) carte.scrollIntoView({behavior: 'smooth', block: 'start'});
+   }
+   const cible = (location.hash && document.getElementById(location.hash.slice(1))) || document.getElementById(memo.get() || '-');
+   if (cible && cartes.includes(cible)) ouvrir(cible, false);
+ })();
+ </script>
 </main></body></html>"""
 
 

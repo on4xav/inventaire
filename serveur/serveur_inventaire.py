@@ -812,6 +812,7 @@ PAGE = """<!doctype html>
  .infos-serveur td{padding:7px 0;border-bottom:1px solid #eef2f7}
  .jauge{display:inline-block;width:120px;height:9px;border-radius:9px;background:#e6ebf2;vertical-align:middle;margin-right:8px;overflow:hidden}
  .jauge span{display:block;height:100%;background:var(--bleu);border-radius:9px}
+ .bloc-cle{margin-top:14px;padding:12px 14px;background:#f6f8fb;border-radius:10px;display:flex;flex-direction:column;gap:4px}
  .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
  .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
    white-space:pre-wrap;word-break:break-all;margin:8px 0}
@@ -3131,7 +3132,7 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">🌐 Récupérer les photos</button>
    </form>
   </div>
-  <div class="carte-maint" id="sauvegardes" data-resume="{{ ('Dernière : ' ~ sauvegardes[0].date) if sauvegardes else 'Aucune sauvegarde' }}">
+  <div class="carte-maint" id="sauvegardes" data-resume="{{ ('Dernière : ' ~ sauvegardes[0].date) if sauvegardes else 'Aucune sauvegarde' }}{{ ' · clé USB ✓' if cle.branchee else '' }}">
    <h3>💾 Sauvegardes</h3>
    <p class="nom">Une sauvegarde contient <b>tout</b> : articles, stock, inventaires, ventes, réglages, photos et logo.
     Une sauvegarde automatique est faite <b>chaque jour</b> (les {{ 14 }} dernières sont gardées sur le Raspberry).
@@ -3143,6 +3144,20 @@ PAGE_MAINTENANCE = """
      <span class="nom">{{ {'auto': 'automatique', 'manuelle': 'manuelle', 'avant-restauration': 'avant restauration'}.get(s.genre, s.genre) }} · {{ s.taille }}</span></div>{% endfor %}
     {% if sauvegardes|length > 8 %}<div class="nom">… et {{ sauvegardes|length - 8 }} plus ancienne(s)</div>{% endif %}
    </div>{% else %}<p class="nom">Aucune sauvegarde pour l'instant (la première automatique sera faite dans la demi-heure).</p>{% endif %}
+   <div class="bloc-cle">
+    <b>🔌 Clé USB</b>
+    {% if cle.branchee %}<span class="pastille ok">● branchée</span>
+     <div class="nom">{{ cle.libre }} libres sur {{ cle.total }} · {{ cle.nb }} sauvegarde(s) dessus{% if cle.derniere %}, la dernière du {{ cle.derniere }}{% endif %}.
+      Chaque nouvelle sauvegarde y est copiée automatiquement (les {{ 60 }} plus récentes sont gardées).</div>
+     <form method="post" action="/maintenance/sauvegarde-cle" style="margin-top:6px"><button class="petit">⬇ Copier la dernière sauvegarde sur la clé maintenant</button></form>
+    {% elif cle.prepare %}<span class="pastille arret">● aucune clé</span>
+     <div class="nom">Branchez une clé USB nommée <b>SAUVEGARDE</b> (FAT32 ou exFAT) : elle sera reconnue toute seule.</div>
+    {% else %}<span class="pastille arret">● non configurée</span>
+     <div class="nom">Pour copier aussi les sauvegardes sur une clé USB branchée au Raspberry : nommez la clé <b>SAUVEGARDE</b>
+      (sous Windows : clic droit > Renommer), puis lancez une seule fois en SSH :</div>
+     <pre class="code">sudo bash ~/inventaire/serveur/cle-usb.sh</pre>{% endif %}
+    {% if cle.erreur %}<div class="nom" style="color:var(--rouge)">Dernière copie ratée : {{ cle.erreur }}</div>{% endif %}
+   </div>
    <details style="margin-top:12px"><summary class="nom" style="cursor:pointer">♻ Restaurer une sauvegarde…</summary>
     <form method="post" action="/maintenance/restaurer" enctype="multipart/form-data" class="pile" style="margin-top:8px;max-width:none"
       onsubmit="return confirm('Remplacer TOUTES les données actuelles par celles de la sauvegarde ?\\nL’état actuel sera d’abord sauvegardé.');">
@@ -3260,7 +3275,7 @@ def maintenance():
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
-        infos=infos_serveur(),
+        infos=infos_serveur(), cle=etat_cle(),
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
@@ -3410,7 +3425,93 @@ def creer_sauvegarde(genre="manuelle"):
             anciennes = sorted(f for f in os.listdir(SAUVEGARDES) if f.startswith(f"sauvegarde_{g_}_") and f.endswith(".zip"))
             for f in anciennes[:-garder]:
                 os.remove(os.path.join(SAUVEGARDES, f))
-        return chemin
+    copier_sur_cle(chemin)
+    return chemin
+
+
+# ---- copie des sauvegardes sur une clé USB branchée sur le serveur
+CLE_USB = os.environ.get("INVENTAIRE_CLE_USB", "/media/sauvegarde")   # préparée par serveur/cle-usb.sh
+GARDER_SUR_CLE = 60
+_cle = {"derniere": None, "erreur": None}
+
+
+def dossier_cle():
+    """Dossier de la clé USB si une clé est branchée et accessible en écriture, sinon None.
+    Cherche /media/sauvegarde (montage automatique), puis une clé montée ailleurs dans /media."""
+    candidats = [CLE_USB]
+    try:
+        for d in sorted(os.listdir("/media")):
+            p = os.path.join("/media", d)
+            candidats += [os.path.join(p, x) for x in sorted(os.listdir(p))] if not os.path.ismount(p) else [p]
+    except OSError:
+        pass
+    for c in dict.fromkeys(candidats):
+        if c == CLE_USB and not os.path.exists("/dev/disk/by-label/SAUVEGARDE") and not os.path.ismount(c):
+            continue               # pas de clé SAUVEGARDE branchée : inutile d'attendre le montage automatique
+        try:
+            os.listdir(c)          # déclenche le montage automatique
+        except OSError:
+            continue
+        if os.path.ismount(c) and os.access(c, os.W_OK):
+            return c
+    return None
+
+
+def copier_sur_cle(chemin):
+    """Copie une sauvegarde sur la clé (si elle est là) ; garde les GARDER_SUR_CLE plus récentes."""
+    racine = dossier_cle()
+    if not racine:
+        return False
+    try:
+        dest = os.path.join(racine, "inventaire-sauvegardes")
+        os.makedirs(dest, exist_ok=True)
+        cible = os.path.join(dest, os.path.basename(chemin))
+        shutil.copyfile(chemin, cible + ".part")
+        with open(cible + ".part", "rb+") as f:   # écrit vraiment sur la clé avant de la déclarer bonne
+            os.fsync(f.fileno())
+        os.replace(cible + ".part", cible)
+        fichiers = sorted(f for f in os.listdir(dest) if f.startswith("sauvegarde_") and f.endswith(".zip"))
+        for f in fichiers[:-GARDER_SUR_CLE]:
+            os.remove(os.path.join(dest, f))
+        _cle.update(derniere=datetime.now().strftime("%d/%m/%Y %H:%M"), erreur=None)
+        return True
+    except OSError as e:
+        _cle["erreur"] = str(e)
+        return False
+
+
+def etat_cle():
+    racine = dossier_cle()
+    if not racine:
+        return {"branchee": False, "prepare": "LABEL=SAUVEGARDE" in _lire("/etc/fstab"), "erreur": _cle["erreur"]}
+    d = shutil.disk_usage(racine)
+    dest = os.path.join(racine, "inventaire-sauvegardes")
+    fichiers = sorted(f for f in os.listdir(dest) if f.endswith(".zip")) if os.path.isdir(dest) else []
+    derniere = None
+    if fichiers:
+        m = re.search(r"(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)", fichiers[-1])
+        derniere = f"{m.group(3)}/{m.group(2)}/{m.group(1)} {m.group(4)}:{m.group(5)}" if m else fichiers[-1]
+    return {"branchee": True, "dossier": racine, "libre": _octets(d.free), "total": _octets(d.total),
+            "nb": len(fichiers), "derniere": derniere, "erreur": _cle["erreur"]}
+
+
+@app.post("/maintenance/sauvegarde-cle")
+def maintenance_sauvegarde_cle():
+    """Copie la sauvegarde la plus récente sur la clé (ou en crée une si aucune n'existe)."""
+    if not dossier_cle():
+        return redirect(url_for("maintenance", err="Aucune clé USB détectée sur le serveur.") + "#sauvegardes")
+    try:
+        existantes = liste_sauvegardes()
+        if existantes:
+            ok = copier_sur_cle(os.path.join(SAUVEGARDES, existantes[0]["nom"]))
+        else:
+            creer_sauvegarde("manuelle")
+            ok = True
+    except Exception as e:
+        return redirect(url_for("maintenance", err=f"Copie impossible : {e}") + "#sauvegardes")
+    if not ok:
+        return redirect(url_for("maintenance", err=f"Copie sur la clé impossible : {_cle['erreur']}") + "#sauvegardes")
+    return redirect(url_for("maintenance", ok="Sauvegarde copiée sur la clé USB ✓") + "#sauvegardes")
 
 
 def liste_sauvegardes():

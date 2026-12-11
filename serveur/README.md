@@ -114,3 +114,9 @@ Page Maintenance → « Sauvegardes » : une sauvegarde automatique par jour (14
 bouton pour en faire une et la télécharger, et restauration (depuis une sauvegarde du Raspberry ou un .zip téléchargé ;
 l'état actuel est sauvegardé avant). Une sauvegarde contient la base `inventaire.db`, `photos/` et `donnees/`.
 Pensez à en télécharger une régulièrement sur un PC (la carte SD peut lâcher).
+
+### Copie sur une clé USB
+
+Nommer la clé `SAUVEGARDE` (FAT32 ou exFAT), puis une seule fois en SSH : `sudo bash ~/inventaire/serveur/cle-usb.sh`.
+La clé se monte toute seule dans `/media/sauvegarde` ; chaque sauvegarde y est copiée (dossier `inventaire-sauvegardes`,
+60 gardées). Elle se démonte après une minute d'inactivité : on peut la retirer sans risque.

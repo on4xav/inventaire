@@ -787,6 +787,12 @@ PAGE = """<!doctype html>
  .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:start}
  .carte-maint{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:var(--ombre)}
  .carte-maint.zone-danger{border-top:5px solid var(--rouge)}
+ .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
+   white-space:pre-wrap;word-break:break-all;margin:8px 0}
+ .carte-maint .lib{font-size:13px;font-weight:700;color:var(--gris);margin-top:4px}
+ .pastille{font-weight:700;border-radius:999px;padding:3px 10px;font-size:14px}
+ .pastille.ok{background:#e8f5e9;color:var(--vert)} .pastille.attente{background:#fff3e0;color:var(--orange)}
+ .pastille.arret{background:#eef2f7;color:var(--gris)}
  .pile{display:flex;flex-direction:column;gap:8px;max-width:340px}
  .pile input[type=password]{padding:10px 12px;font-size:16px}
  .coche{display:flex;gap:8px;align-items:center;font-weight:600}
@@ -3076,6 +3082,41 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">🌐 Récupérer les photos</button>
    </form>
   </div>
+  <div class="carte-maint" id="tunnel">
+   <h3>🔐 Tunnel vers le magasin (WireGuard)</h3>
+   {% if not tunnel.acces %}
+   <p class="nom">Pour que cette page puisse configurer le tunnel, lancez <b>une seule fois</b> en SSH sur le Raspberry :</p>
+   <pre class="code">sudo bash ~/inventaire/serveur/tunnel/raspberry.sh installer-acces</pre>
+   <p class="nom">puis rechargez cette page.</p>
+   {% else %}
+   <p class="nom">Le Raspberry appelle le VPS (aucun port à ouvrir sur la box). Dans le tunnel, ce serveur est
+    <b>10.66.0.2</b> : au magasin, ouvrez <b>http://10.66.0.2:5000</b>.</p>
+   <p>{% if tunnel.actif and tunnel.recent %}<span class="pastille ok">● Connecté</span> dernier échange {{ tunnel.contact }}
+    {% elif tunnel.actif %}<span class="pastille attente">● En attente du VPS</span>{% if tunnel.contact %} dernier échange {{ tunnel.contact }}{% endif %}
+    {% elif tunnel.configure %}<span class="pastille arret">● Désactivé</span>
+    {% else %}<span class="pastille arret">● Pas encore configuré</span>{% endif %}</p>
+   <form method="post" action="/maintenance/tunnel" class="pile" style="max-width:none">
+    <label class="lib">Adresse publique du VPS (IP ou nom de domaine)</label>
+    <input name="vps" value="{{ vps }}" placeholder="ex. 51.68.12.34 ou www.cliteur.be" required style="padding:9px 12px">
+    <label class="lib">Clé publique du VPS (affichée par « sudo bash vps.sh »)</label>
+    <input name="cle" value="{{ cle_vps }}" placeholder="44 caractères finissant par =" required style="padding:9px 12px;font-family:monospace">
+    <button class="petit plein" name="action" value="configurer">💾 Enregistrer et activer le tunnel</button>
+   </form>
+   {% if tunnel.cle %}
+   <p class="nom" style="margin-top:14px">Clé publique de ce Raspberry — sur le VPS, lancez une fois :</p>
+   <pre class="code" id="cmd-vps">sudo bash vps.sh ajouter raspberry {{ tunnel.cle }} 10.66.0.2</pre>
+   <button class="petit" type="button" onclick="const r = document.createRange(); r.selectNodeContents(document.getElementById('cmd-vps'));
+     const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+     try { document.execCommand('copy'); this.textContent = '✔ Copié'; } catch (e) { this.textContent = 'Sélectionné : Ctrl+C'; }">📋 Copier la commande</button>
+   {% endif %}
+   {% if tunnel.configure %}
+   <form method="post" action="/maintenance/tunnel" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+    <button class="petit" name="action" value="tester">📡 Tester le tunnel</button>
+    {% if tunnel.actif %}<button class="petit rouge" name="action" value="desactiver"
+      onclick="return confirm('Désactiver le tunnel ? Le magasin ne pourra plus joindre le serveur.')">Désactiver</button>{% endif %}
+   </form>{% endif %}
+   {% endif %}
+  </div>
   <div class="carte-maint zone-danger">
    <h3>🧹 Remettre le stock à zéro</h3>
    {% if not mdp_defini %}
@@ -3118,9 +3159,73 @@ def maintenance():
         nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
-        mdp_defini=bool(reglage("mdp_stock")),
+        mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(),
+        vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
+
+
+# ---- tunnel WireGuard vers le VPS (magasin distant) : piloté via un script root autorisé par sudo
+OUTIL_TUNNEL = "/usr/local/sbin/inventaire-tunnel"
+CLE_WG = re.compile(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=")
+HOTE_VPS = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+
+
+def outil_tunnel(*args, delai=20):
+    return subprocess.run(["sudo", "-n", OUTIL_TUNNEL, *args], capture_output=True, text=True, timeout=delai)
+
+
+def etat_tunnel():
+    """{"acces": bool, "actif": bool, "cle": ..., "contact": "il y a 12 s", ...}"""
+    try:
+        r = outil_tunnel("etat", delai=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"acces": False}
+    if r.returncode != 0:
+        return {"acces": False}
+    e = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    etat = {"acces": True, "installe": e.get("installe") == "oui", "configure": e.get("configure") == "oui",
+            "actif": e.get("actif") == "oui", "cle": e.get("cle", ""), "endpoint": e.get("endpoint", "")}
+    contact = int(e.get("contact") or 0)
+    if contact:
+        ecart = int(time.time()) - contact
+        etat["recent"] = ecart < 180  # le Raspberry relance le VPS toutes les 25 s
+        etat["contact"] = (f"il y a {ecart} s" if ecart < 120 else f"il y a {ecart // 60} min" if ecart < 7200
+                           else f"il y a {ecart // 3600} h")
+    return etat
+
+
+@app.post("/maintenance/tunnel")
+def maintenance_tunnel():
+    action = request.form.get("action", "configurer")
+    try:
+        if action == "tester":
+            r = subprocess.run(["ping", "-c", "3", "-W", "2", "10.66.0.1"], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                return redirect(url_for("maintenance", ok="Tunnel OK ✓ : le VPS (10.66.0.1) répond.") + "#tunnel")
+            return redirect(url_for("maintenance", err="Le VPS (10.66.0.1) ne répond pas dans le tunnel. "
+                                    "Vérifiez que la clé du Raspberry est bien ajoutée sur le VPS.") + "#tunnel")
+        if action == "desactiver":
+            outil_tunnel("desactiver")
+            return redirect(url_for("maintenance", ok="Tunnel désactivé.") + "#tunnel")
+        vps = (request.form.get("vps") or "").strip().removeprefix("https://").removeprefix("http://")
+        vps = vps.split("/")[0].removesuffix(":51820")
+        cle = (request.form.get("cle") or "").strip()
+        if not HOTE_VPS.fullmatch(vps):
+            return redirect(url_for("maintenance", err="Adresse du VPS invalide (adresse IP ou nom de domaine).") + "#tunnel")
+        if not CLE_WG.fullmatch(cle):
+            return redirect(url_for("maintenance", err="Clé publique du VPS invalide : 44 caractères finissant par « = » "
+                                    "(affichée par « sudo bash vps.sh » sur le VPS).") + "#tunnel")
+        ecrire_reglage("tunnel_vps", vps)
+        ecrire_reglage("tunnel_cle_vps", cle)
+        r = outil_tunnel("configurer", vps, cle, delai=240)
+        if r.returncode != 0:
+            return redirect(url_for("maintenance", err="Échec de la configuration : "
+                                    + (r.stdout + r.stderr).strip()[-300:]) + "#tunnel")
+        return redirect(url_for("maintenance", ok="Tunnel configuré ✓ — ajoutez maintenant la clé du Raspberry sur "
+                                "le VPS (commande ci-dessous).") + "#tunnel")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return redirect(url_for("maintenance", err=f"Erreur : {e}") + "#tunnel")
 
 
 def hacher_mdp(mdp, sel=None):

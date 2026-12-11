@@ -103,3 +103,7 @@ Récupérer vps.sh sur le VPS :
 `curl -sSLO https://raw.githubusercontent.com/on4xav/inventaire/main/serveur/tunnel/vps.sh`
 
 Aucune clé dans le dépôt : chaque machine crée la sienne et ne transmet que sa clé publique.
+
+Depuis la page Maintenance (carte « Tunnel vers le magasin ») : lancer une seule fois en SSH
+`sudo bash ~/inventaire/serveur/tunnel/raspberry.sh installer-acces`, puis l'adresse et la clé du VPS
+se saisissent dans la page (état, test et commande à coller sur le VPS y sont affichés).

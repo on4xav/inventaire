@@ -1560,7 +1560,8 @@ class MainActivity : AppCompatActivity() {
         val boite = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(marge, 0, marge, 0)
-            addView(titre("Adresse IP ou nom du Raspberry (vide = recherche automatique)"))
+            addView(titre("Adresse à distance (ex. 10.66.0.2 par le tunnel). Sur le Wi-Fi du dépôt, " +
+                "le Raspberry est trouvé tout seul ; cette adresse sert ailleurs. Vide = Wi-Fi seulement."))
             addView(champUrl)
             addView(titre("Nom de ce téléphone"))
             addView(champNom)

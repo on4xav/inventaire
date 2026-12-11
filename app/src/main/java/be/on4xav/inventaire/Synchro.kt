@@ -24,11 +24,41 @@ class Synchro(
     /** Adresse saisie à la main dans ⚙ ; vide = recherche automatique. */
     fun urlManuelle(): String = completerAdresse(prefs.getString(CLE_URL, "").orEmpty())
     fun modeAuto(): Boolean = urlManuelle().isEmpty()
-    fun url(): String = urlManuelle().ifEmpty { decouverte.adresse.orEmpty() }
+
+    /** Dernière adresse qui a répondu (affichage). */
+    @Volatile private var adresseActive: String = ""
+    fun url(): String = adresseActive.ifEmpty { decouverte.adresse ?: urlManuelle() }
+
+    /**
+     * Adresses à essayer, dans l'ordre : le Raspberry trouvé sur le Wi-Fi (au dépôt), puis l'adresse des réglages
+     * (ex. 10.66.0.2 par le tunnel, au magasin ou à la maison). La première qui répond est utilisée :
+     * le même téléphone marche partout sans changer de réglage.
+     */
+    private fun choisirAdresse(): String {
+        val candidates = listOfNotNull(decouverte.adresse, urlManuelle().ifEmpty { null }).distinct()
+        if (candidates.size <= 1) return candidates.firstOrNull().orEmpty().also { if (it.isNotEmpty()) adresseActive = it }
+        // la dernière adresse qui a marché d'abord : pas d'attente inutile à chaque synchro
+        val ordre = candidates.sortedBy { if (it == adresseActive) 0 else 1 }
+        for (a in ordre) if (repond(a)) { adresseActive = a; return a }
+        return ordre.first()
+    }
+
+    private fun repond(base: String): Boolean = try {
+        val c = URL("$base/api/ping").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 2000
+            c.readTimeout = 3000
+            c.responseCode == 200
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: Exception) {
+        false
+    }
     fun appareil(): String = prefs.getString(CLE_APPAREIL, "").orEmpty().ifBlank { Build.MODEL }
 
     fun envoyer(): Resultat {
-        val base = url()
+        val base = choisirAdresse()
         if (base.isEmpty()) return Resultat(false, "recherche du Raspberry…")
         return try {
             // 0) le serveur a-t-il changé d'inventaire (stock remis à zéro, nouvel inventaire) ?

@@ -26,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import shutil
+import socket
 import threading
 import time
 import unicodedata
@@ -805,6 +806,12 @@ PAGE = """<!doctype html>
  .corps-maint{display:none;padding:0 20px 18px;border-top:1px solid var(--bord)}
  .corps-maint > :first-child{margin-top:14px}
  .carte-maint.ouverte .corps-maint{display:block}
+ .infos-serveur{width:100%;border-collapse:collapse;font-size:14.5px}
+ .infos-serveur th{text-align:left;color:var(--gris);font-weight:600;padding:7px 12px 7px 0;width:190px;vertical-align:top;
+   text-transform:none;letter-spacing:0;background:none;font-size:14px}
+ .infos-serveur td{padding:7px 0;border-bottom:1px solid #eef2f7}
+ .jauge{display:inline-block;width:120px;height:9px;border-radius:9px;background:#e6ebf2;vertical-align:middle;margin-right:8px;overflow:hidden}
+ .jauge span{display:block;height:100%;background:var(--bleu);border-radius:9px}
  .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
  .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
    white-space:pre-wrap;word-break:break-all;margin:8px 0}
@@ -3031,6 +3038,29 @@ def stock_csv():
 PAGE_MAINTENANCE = """
  {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
  <div class="cartes tuiles">
+  <div class="carte-maint" id="serveur" data-resume="{{ infos.temp ~ ' °C · ' if infos.temp is not none else '' }}RAM {{ infos.ram_pct }} % · disque {{ infos.disque_pct }} %{{ ' · ⚠ alimentation' if infos.bride else '' }}">
+   <h3>🖥️ Serveur</h3>
+   {% set o = infos.octets %}
+   <table class="infos-serveur">
+    <tr><th>Machine</th><td>{{ infos.modele }}</td></tr>
+    <tr><th>Système</th><td>{{ infos.systeme }}</td></tr>
+    <tr><th>Nom / adresses</th><td><b>{{ infos.nom }}</b>.local · {{ infos.adresses|join(' · ') }}</td></tr>
+    <tr><th>Allumé depuis</th><td>{{ infos.allume }}</td></tr>
+    {% if infos.temp is not none %}<tr><th>Température</th><td><b style="color:var(--{{ 'rouge' if infos.temp >= 75 else 'orange' if infos.temp >= 65 else 'vert' }})">{{ infos.temp }} °C</b>
+     <span class="nom">(ralentit à partir de 80 °C)</span></td></tr>{% endif %}
+    {% if infos.bride is not none %}<tr><th>Alimentation</th><td>{% if infos.bride %}<b style="color:var(--rouge)">⚠ {{ infos.bride|join(', ') }}</b>
+     <div class="nom">Alimentation trop faible ou mauvais câble : utilisez une alimentation officielle 5 V / 3 A.</div>
+     {% else %}<b style="color:var(--vert)">✔ correcte</b> <span class="nom">(ni sous-tension ni surchauffe depuis le démarrage)</span>{% endif %}</td></tr>{% endif %}
+    {% if infos.charge %}<tr><th>Charge du processeur</th><td>{{ '%.2f'|format(infos.charge[0]) }} <span class="nom">sur {{ infos.coeurs }} cœurs (moyenne 1 min)</span></td></tr>{% endif %}
+    {% if infos.ram_total %}<tr><th>Mémoire (RAM)</th><td><div class="jauge"><span style="width:{{ infos.ram_pct }}%"></span></div>
+     {{ o(infos.ram_util) }} utilisés sur {{ o(infos.ram_total) }} ({{ infos.ram_pct }} %)</td></tr>{% endif %}
+    <tr><th>Disque</th><td><div class="jauge"><span style="width:{{ infos.disque_pct }}%;{{ 'background:var(--rouge)' if infos.disque_pct > 90 else '' }}"></span></div>
+     {{ o(infos.disque_util) }} utilisés sur {{ o(infos.disque_total) }} ({{ infos.disque_pct }} %){% if infos.disque_nom %} <span class="nom">· {{ infos.disque_nom }}{{ ' (SSD/USB)' if infos.disque_nom.startswith('/dev/sd') else ' (carte SD)' if 'mmcblk' in infos.disque_nom else '' }}</span>{% endif %}</td></tr>
+    <tr><th>Données de l'appli</th><td>base {{ o(infos.base) }} · photos et logo {{ o(infos.photos) }} · sauvegardes {{ o(infos.sauvegardes) }}</td></tr>
+    <tr><th>Logiciel</th><td>version {{ infos.version or '?' }} <span class="nom">· Python {{ infos.python }} · Flask {{ infos.flask }}</span></td></tr>
+   </table>
+   <p><a class="petit" style="text-decoration:none" href="/maintenance#serveur">↻ Actualiser</a></p>
+  </div>
   <div class="carte-maint" id="logo" data-resume="{{ 'Logo en place' if logo else 'Aucun logo' }}">
    <h3>🖼️ Logo</h3>
    <p class="nom">Affiché en haut à droite de toutes les pages. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
@@ -3230,9 +3260,110 @@ def maintenance():
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
+        infos=infos_serveur(),
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
+
+
+# ---- informations sur la machine (tuile « Serveur » de la page Maintenance)
+def _lire(chemin, defaut=""):
+    try:
+        with open(chemin, encoding="utf-8", errors="replace") as f:
+            return f.read().strip().strip("\x00")
+    except OSError:
+        return defaut
+
+
+def _taille_dossier(racine):
+    total = 0
+    for dossier, _, fichiers in os.walk(racine):
+        for f in fichiers:
+            try:
+                total += os.path.getsize(os.path.join(dossier, f))
+            except OSError:
+                pass
+    return total
+
+
+def _octets(n):
+    for unite in ("o", "Ko", "Mo", "Go", "To"):
+        if n < 1024 or unite == "To":
+            return f"{n:.0f} {unite}" if unite in ("o", "Ko") else f"{n:.1f} {unite}"
+        n /= 1024
+
+
+def infos_serveur():
+    i = {}
+    i["modele"] = (_lire("/proc/device-tree/model") or
+                   " ".join(x for x in (_lire("/sys/devices/virtual/dmi/id/sys_vendor"),
+                                        _lire("/sys/devices/virtual/dmi/id/product_version")
+                                        or _lire("/sys/devices/virtual/dmi/id/product_name")) if x) or "inconnu")
+    systeme = dict(l.split("=", 1) for l in _lire("/etc/os-release").splitlines() if "=" in l)
+    i["systeme"] = systeme.get("PRETTY_NAME", "").strip('"') or sys.platform
+    i["nom"] = socket.gethostname()
+    try:
+        i["adresses"] = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        i["adresses"] = []
+    secondes = int(float((_lire("/proc/uptime") or "0").split()[0]))
+    j, h, m = secondes // 86400, secondes % 86400 // 3600, secondes % 3600 // 60
+    i["allume"] = (f"{j} j " if j else "") + f"{h} h {m:02d}"
+    t = _lire("/sys/class/thermal/thermal_zone0/temp")
+    i["temp"] = round(int(t) / 1000, 1) if t.lstrip("-").isdigit() else None
+    try:
+        i["charge"] = os.getloadavg()
+    except OSError:
+        i["charge"] = None
+    i["coeurs"] = os.cpu_count() or 1
+    mem = {}
+    for l in _lire("/proc/meminfo").splitlines():
+        k, _, v = l.partition(":")
+        if v.strip().split()[0:1]:
+            mem[k] = int(v.split()[0]) * 1024
+    if mem.get("MemTotal"):
+        i["ram_total"] = mem["MemTotal"]
+        i["ram_util"] = mem["MemTotal"] - mem.get("MemAvailable", mem.get("MemFree", 0))
+        i["ram_pct"] = round(100 * i["ram_util"] / i["ram_total"])
+    d = shutil.disk_usage(DOSSIER)
+    i["disque_total"], i["disque_util"], i["disque_pct"] = d.total, d.used, round(100 * d.used / d.total)
+    racine = _lire("/proc/mounts")
+    for l in racine.splitlines():
+        p = l.split()
+        if len(p) > 1 and p[1] == "/":
+            i["disque_nom"] = p[0]
+    # bridage (Raspberry) : sous-tension / surchauffe
+    i["bride"] = None
+    try:
+        r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=3)
+        if r.returncode == 0 and "=" in r.stdout:
+            v = int(r.stdout.strip().split("=")[1], 16)
+            alertes = []
+            if v & 0x1: alertes.append("sous-tension en ce moment")
+            if v & 0x4: alertes.append("bridé en ce moment")
+            if v & 0x8: alertes.append("surchauffe en ce moment")
+            if v & 0x10000: alertes.append("sous-tension depuis le démarrage")
+            if v & 0x40000: alertes.append("bridage depuis le démarrage")
+            if v & 0x80000: alertes.append("surchauffe depuis le démarrage")
+            i["bride"] = alertes
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    i["python"] = sys.version.split()[0]
+    try:
+        import importlib.metadata as md
+        i["flask"] = md.version("flask")
+    except Exception:
+        i["flask"] = "?"
+    try:
+        r = git("log", "-1", "--format=%h · %cd", "--date=format:%d/%m/%Y %H:%M", timeout=5)
+        i["version"] = r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        i["version"] = ""
+    i["base"] = os.path.getsize(BASE) if os.path.exists(BASE) else 0
+    i["photos"] = _taille_dossier(PHOTOS) + _taille_dossier(DONNEES)
+    i["sauvegardes"] = _taille_dossier(SAUVEGARDES) if os.path.isdir(SAUVEGARDES) else 0
+    i["octets"] = _octets
+    return i
 
 
 # ---- sauvegardes : base de données + photos + logo, en un fichier .zip

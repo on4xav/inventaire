@@ -25,6 +25,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import shutil
 import threading
 import time
 import unicodedata
@@ -36,7 +37,7 @@ import urllib.parse
 import urllib.request
 
 from flask import (Flask, Response, g, jsonify, redirect, render_template_string, request,
-                   send_from_directory, url_for)
+                   send_file, send_from_directory, url_for)
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 DEPOT = os.path.dirname(DOSSIER)  # racine du dépôt git (serveur/ est dedans)
@@ -143,7 +144,9 @@ def nombre_csv(v):
     return f"{v or 0:.2f}".replace(".", ",")
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024  # 20 Mo par requête
+# Serveur local (jamais exposé à Internet) : jusqu'à 2 Go par envoi, pour pouvoir restaurer une sauvegarde
+# avec ses photos ; les envois de photos et de CSV ont leurs propres limites plus basses.
+app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024 * 1024
 
 
 def chemin_photo(ident):
@@ -787,6 +790,7 @@ PAGE = """<!doctype html>
  .cartes{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px;align-items:start}
  .carte-maint{background:#fff;border-radius:14px;padding:18px 20px;box-shadow:var(--ombre)}
  .carte-maint.zone-danger{border-top:5px solid var(--rouge)}
+ .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
  .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
    white-space:pre-wrap;word-break:break-all;margin:8px 0}
  .carte-maint .lib{font-size:13px;font-weight:700;color:var(--gris);margin-top:4px}
@@ -3082,6 +3086,31 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">🌐 Récupérer les photos</button>
    </form>
   </div>
+  <div class="carte-maint" id="sauvegardes">
+   <h3>💾 Sauvegardes</h3>
+   <p class="nom">Une sauvegarde contient <b>tout</b> : articles, stock, inventaires, ventes, réglages, photos et logo.
+    Une sauvegarde automatique est faite <b>chaque jour</b> (les {{ 14 }} dernières sont gardées sur le Raspberry).
+    Téléchargez-en une de temps en temps sur un PC : si la carte SD du Raspberry lâche, c'est elle qui sauve tout.</p>
+   <form method="post" action="/maintenance/sauvegarde">
+    <button class="petit plein">💾 Faire une sauvegarde maintenant et la télécharger</button></form>
+   {% if sauvegardes %}<div class="liste-sauv">
+    {% for s in sauvegardes[:8] %}<div><a class="lien" href="/maintenance/sauvegarde/{{ s.nom }}">⬇ {{ s.date }}</a>
+     <span class="nom">{{ {'auto': 'automatique', 'manuelle': 'manuelle', 'avant-restauration': 'avant restauration'}.get(s.genre, s.genre) }} · {{ s.taille }}</span></div>{% endfor %}
+    {% if sauvegardes|length > 8 %}<div class="nom">… et {{ sauvegardes|length - 8 }} plus ancienne(s)</div>{% endif %}
+   </div>{% else %}<p class="nom">Aucune sauvegarde pour l'instant (la première automatique sera faite dans la demi-heure).</p>{% endif %}
+   <details style="margin-top:12px"><summary class="nom" style="cursor:pointer">♻ Restaurer une sauvegarde…</summary>
+    <form method="post" action="/maintenance/restaurer" enctype="multipart/form-data" class="pile" style="margin-top:8px;max-width:none"
+      onsubmit="return confirm('Remplacer TOUTES les données actuelles par celles de la sauvegarde ?\\nL’état actuel sera d’abord sauvegardé.');">
+     {% if sauvegardes %}<label class="lib">Une sauvegarde du Raspberry…</label>
+     <select name="existante"><option value="">— ou envoyer un fichier ci-dessous —</option>
+      {% for s in sauvegardes %}<option value="{{ s.nom }}">{{ s.date }} ({{ s.genre }}, {{ s.taille }})</option>{% endfor %}</select>{% endif %}
+     <label class="lib">… ou un fichier .zip téléchargé auparavant</label>
+     <input type="file" name="fichier" accept=".zip">
+     {% if mdp_defini %}<input type="password" name="mdp" placeholder="Mot de passe (celui de la remise à zéro)" required>{% endif %}
+     <label class="coche"><input type="checkbox" name="confirme" required> Je veux remplacer les données actuelles</label>
+     <button class="petit rouge plein-rouge">♻ Restaurer</button>
+    </form></details>
+  </div>
   <div class="carte-maint" id="tunnel">
    <h3>🔐 Tunnel vers le magasin (WireGuard)</h3>
    {% if not tunnel.acces %}
@@ -3159,10 +3188,163 @@ def maintenance():
         nb_articles=db().execute("SELECT COUNT(*) FROM articles").fetchone()[0],
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
-        mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(),
+        mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
+
+
+# ---- sauvegardes : base de données + photos + logo, en un fichier .zip
+SAUVEGARDES = os.environ.get("INVENTAIRE_SAUVEGARDES", os.path.join(DOSSIER, "sauvegardes"))
+GARDER_AUTO = 14      # sauvegardes automatiques quotidiennes gardées
+GARDER_MANUELLES = 10
+_verrou_sauvegarde = threading.Lock()
+
+
+def creer_sauvegarde(genre="manuelle"):
+    """Crée sauvegardes/sauvegarde_<genre>_AAAA-MM-JJ_HHMMSS.zip et renvoie son chemin.
+    La base est copiée avec l'outil de sauvegarde de SQLite : copie cohérente même pendant l'utilisation."""
+    os.makedirs(SAUVEGARDES, exist_ok=True)
+    with _verrou_sauvegarde:
+        nom = f"sauvegarde_{genre}_{datetime.now():%Y-%m-%d_%H%M%S}.zip"
+        chemin = os.path.join(SAUVEGARDES, nom)
+        tmp_db = chemin + ".db"
+        src, dst = sqlite3.connect(BASE), sqlite3.connect(tmp_db)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        try:
+            with zipfile.ZipFile(chemin + ".part", "w") as z:
+                z.write(tmp_db, "inventaire.db", compress_type=zipfile.ZIP_DEFLATED)
+                for racine, arc in ((PHOTOS, "photos"), (DONNEES, "donnees")):
+                    for dossier, _, fichiers in os.walk(racine):
+                        for f in fichiers:
+                            complet = os.path.join(dossier, f)
+                            dedans = os.path.join(arc, os.path.relpath(complet, racine))
+                            deja_compresse = f.lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "webp", "gif", "zip")
+                            z.write(complet, dedans,
+                                    compress_type=zipfile.ZIP_STORED if deja_compresse else zipfile.ZIP_DEFLATED)
+                z.writestr("LISEZMOI.txt", f"Sauvegarde du serveur d'inventaire du {datetime.now():%d/%m/%Y %H:%M}.\n"
+                           "Restauration : page Maintenance > Sauvegardes > Restaurer.\n")
+            os.replace(chemin + ".part", chemin)
+        finally:
+            for f in (tmp_db, chemin + ".part"):
+                if os.path.exists(f):
+                    os.remove(f)
+        # ménage : on garde les plus récentes
+        for g_, garder in (("auto", GARDER_AUTO), ("manuelle", GARDER_MANUELLES)):
+            anciennes = sorted(f for f in os.listdir(SAUVEGARDES) if f.startswith(f"sauvegarde_{g_}_") and f.endswith(".zip"))
+            for f in anciennes[:-garder]:
+                os.remove(os.path.join(SAUVEGARDES, f))
+        return chemin
+
+
+def liste_sauvegardes():
+    if not os.path.isdir(SAUVEGARDES):
+        return []
+    res = []
+    for f in sorted(os.listdir(SAUVEGARDES), reverse=True):
+        m = re.fullmatch(r"sauvegarde_([\w-]+?)_(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)\d\d\.zip", f)
+        if m:
+            taille = os.path.getsize(os.path.join(SAUVEGARDES, f))
+            res.append({"nom": f, "genre": m.group(1), "date": f"{m.group(4)}/{m.group(3)}/{m.group(2)} {m.group(5)}:{m.group(6)}",
+                        "taille": f"{taille / 1048576:.1f} Mo" if taille > 1048576 else f"{taille // 1024} Ko"})
+    return res
+
+
+def sauvegarde_quotidienne():
+    """Tourne en tâche de fond : une sauvegarde automatique par jour (après 2 h du matin)."""
+    while True:
+        try:
+            aujourdhui = datetime.now()
+            deja = os.path.isdir(SAUVEGARDES) and any(
+                f.startswith(f"sauvegarde_auto_{aujourdhui:%Y-%m-%d}") for f in os.listdir(SAUVEGARDES))
+            if not deja and aujourdhui.hour >= 2:
+                creer_sauvegarde("auto")
+        except Exception as e:  # ne jamais arrêter le serveur pour une sauvegarde ratée
+            print("Sauvegarde automatique impossible :", e, file=sys.stderr)
+        time.sleep(1800)
+
+
+@app.post("/maintenance/sauvegarde")
+def maintenance_sauvegarde():
+    try:
+        chemin = creer_sauvegarde("manuelle")
+    except Exception as e:
+        return redirect(url_for("maintenance", err=f"Sauvegarde impossible : {e}") + "#sauvegardes")
+    return send_file(chemin, as_attachment=True, download_name=os.path.basename(chemin))
+
+
+@app.get("/maintenance/sauvegarde/<nom>")
+def maintenance_sauvegarde_telecharger(nom):
+    if not re.fullmatch(r"sauvegarde_[\w-]+\.zip", nom):
+        return "nom invalide", 400
+    return send_from_directory(SAUVEGARDES, nom, as_attachment=True)
+
+
+@app.post("/maintenance/restaurer")
+def maintenance_restaurer():
+    """Remplace la base et les fichiers par ceux d'une sauvegarde (une sauvegarde de l'état actuel est faite avant)."""
+    f = request.files.get("fichier")
+    if reglage("mdp_stock") and not mdp_correct(request.form.get("mdp") or ""):
+        return redirect(url_for("maintenance", err="Mot de passe incorrect : rien n'a été restauré.") + "#sauvegardes")
+    if not request.form.get("confirme"):
+        return redirect(url_for("maintenance", err="Cochez la case de confirmation.") + "#sauvegardes")
+    nom_existant = request.form.get("existante") or ""
+    os.makedirs(SAUVEGARDES, exist_ok=True)
+    if nom_existant:
+        if not re.fullmatch(r"sauvegarde_[\w-]+\.zip", nom_existant):
+            return redirect(url_for("maintenance", err="Sauvegarde inconnue.") + "#sauvegardes")
+        zip_chemin = os.path.join(SAUVEGARDES, nom_existant)
+    elif f and f.filename:
+        zip_chemin = os.path.join(SAUVEGARDES, "restauration_envoyee.zip")
+        f.save(zip_chemin)
+    else:
+        return redirect(url_for("maintenance", err="Choisissez un fichier de sauvegarde (.zip).") + "#sauvegardes")
+    try:
+        with zipfile.ZipFile(zip_chemin) as z:
+            noms = z.namelist()
+            if "inventaire.db" not in noms:
+                raise ValueError("ce fichier n'est pas une sauvegarde du serveur d'inventaire")
+            for n in noms:  # pas de chemins qui sortent des dossiers prévus
+                if n.startswith("/") or ".." in n.split("/") or not (n == "inventaire.db" or n == "LISEZMOI.txt"
+                                                                    or n.startswith("photos/") or n.startswith("donnees/")):
+                    raise ValueError(f"élément inattendu dans la sauvegarde : {n}")
+            tmp_db = BASE + ".restauration"
+            with z.open("inventaire.db") as src, open(tmp_db, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            c = sqlite3.connect(tmp_db)
+            try:
+                ok = c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                c.execute("SELECT COUNT(*) FROM articles").fetchone()
+            finally:
+                c.close()
+            if not ok:
+                os.remove(tmp_db)
+                raise ValueError("la base de données de cette sauvegarde est abîmée")
+            avant = creer_sauvegarde("avant-restauration")
+            for n in noms:
+                if n.startswith("photos/") or n.startswith("donnees/"):
+                    racine = PHOTOS if n.startswith("photos/") else DONNEES
+                    cible = os.path.join(racine, n.split("/", 1)[1])
+                    if n.endswith("/"):
+                        continue
+                    os.makedirs(os.path.dirname(cible), exist_ok=True)
+                    with z.open(n) as src, open(cible, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            os.replace(tmp_db, BASE)
+    except (zipfile.BadZipFile, ValueError, sqlite3.DatabaseError, OSError) as e:
+        return redirect(url_for("maintenance", err=f"Restauration impossible : {e}") + "#sauvegardes")
+    finally:
+        if os.path.exists(BASE + ".restauration"):
+            os.remove(BASE + ".restauration")
+        if not nom_existant and os.path.exists(os.path.join(SAUVEGARDES, "restauration_envoyee.zip")):
+            os.remove(os.path.join(SAUVEGARDES, "restauration_envoyee.zip"))
+    redemarrer()
+    return redirect(url_for("maintenance", ok=f"Sauvegarde restaurée ✓ (l'état précédent est gardé dans "
+                                              f"{os.path.basename(avant)}). Le serveur redémarre…") + "#sauvegardes")
 
 
 # ---- tunnel WireGuard vers le VPS (magasin distant) : piloté via un script root autorisé par sudo
@@ -3667,6 +3849,7 @@ def installer_maj():
 
 
 initialiser()
+threading.Thread(target=sauvegarde_quotidienne, daemon=True).start()
 
 if __name__ == "__main__":
     # « :: » = IPv6 ET IPv4 : le nom du Raspberry (inventaire.local, ou le nom donné par le routeur) renvoie souvent

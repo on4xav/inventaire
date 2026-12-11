@@ -107,3 +107,10 @@ Aucune clé dans le dépôt : chaque machine crée la sienne et ne transmet que 
 Depuis la page Maintenance (carte « Tunnel vers le magasin ») : lancer une seule fois en SSH
 `sudo bash ~/inventaire/serveur/tunnel/raspberry.sh installer-acces`, puis l'adresse et la clé du VPS
 se saisissent dans la page (état, test et commande à coller sur le VPS y sont affichés).
+
+## Sauvegardes
+
+Page Maintenance → « Sauvegardes » : une sauvegarde automatique par jour (14 gardées dans `serveur/sauvegardes/`),
+bouton pour en faire une et la télécharger, et restauration (depuis une sauvegarde du Raspberry ou un .zip téléchargé ;
+l'état actuel est sauvegardé avant). Une sauvegarde contient la base `inventaire.db`, `photos/` et `donnees/`.
+Pensez à en télécharger une régulièrement sur un PC (la carte SD peut lâcher).

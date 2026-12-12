@@ -3331,6 +3331,19 @@ function majPleinEcran() {
   $('plein-ecran').textContent = plein ? '✕ Quitter le plein écran' : '⛶ Plein écran';
 }
 document.addEventListener('fullscreenchange', majPleinEcran);
+
+// la grille d'articles prend la hauteur restante de l'écran : c'est elle qui défile (grand ascenseur), pas la page
+function ajusterHauteur() {
+  const g = $('grille');
+  if (window.innerWidth <= 900) { g.style.maxHeight = ''; return; }
+  const h = window.innerHeight - g.getBoundingClientRect().top - window.scrollY - 30;
+  g.style.maxHeight = Math.max(260, h) + 'px';
+}
+window.addEventListener('resize', ajusterHauteur);
+document.addEventListener('fullscreenchange', () => setTimeout(ajusterHauteur, 50));
+document.addEventListener('webkitfullscreenchange', () => setTimeout(ajusterHauteur, 50));
+$('bascule-pave').addEventListener('click', ajusterHauteur);
+setTimeout(ajusterHauteur, 0);
 document.addEventListener('webkitfullscreenchange', majPleinEcran);
 if (!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) $('plein-ecran').hidden = true;
 $('bascule-pave').addEventListener('click', () => {
@@ -3467,9 +3480,15 @@ STYLE_CAISSE = """<style>
  @media(max-width:900px){.pos{grid-template-columns:1fr}}
  .pos-articles{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px}
  .pos-haut{display:flex;gap:8px}
+ /* écran tactile : ascenseurs larges, faciles à attraper au doigt */
+ @supports not selector(::-webkit-scrollbar){.pos-grille,.pos-lignes,.fav-rapides,html{scrollbar-width:auto;scrollbar-color:#8aa3c4 #e8eef6}}
+ .pos-grille::-webkit-scrollbar,.pos-lignes::-webkit-scrollbar,.fav-rapides::-webkit-scrollbar,html::-webkit-scrollbar{width:28px;height:28px}
+ .pos-grille::-webkit-scrollbar-track,.pos-lignes::-webkit-scrollbar-track,.fav-rapides::-webkit-scrollbar-track,html::-webkit-scrollbar-track{background:#e8eef6;border-radius:14px}
+ .pos-grille::-webkit-scrollbar-thumb,.pos-lignes::-webkit-scrollbar-thumb,.fav-rapides::-webkit-scrollbar-thumb,html::-webkit-scrollbar-thumb{background:#8aa3c4;border-radius:14px;border:4px solid #e8eef6;min-height:70px}
+ .pos-grille::-webkit-scrollbar-thumb:active,.pos-lignes::-webkit-scrollbar-thumb:active,.fav-rapides::-webkit-scrollbar-thumb:active{background:var(--bleu)}
+ .pos-grille::-webkit-scrollbar-button,.pos-lignes::-webkit-scrollbar-button,.fav-rapides::-webkit-scrollbar-button{display:none}
  body.pos-plein header{display:none}
  body.pos-plein main{padding-top:10px;padding-bottom:10px;max-width:none}
- body.pos-plein .pos-grille{max-height:calc(100vh - 190px)}
  body.pos-plein .pos-ticket{max-height:calc(100vh - 24px)}
  .pos-haut input{flex:1;font-size:18px;padding:12px 14px;min-width:0}
  .pos-haut .petit{font-size:22px;padding:4px 14px}

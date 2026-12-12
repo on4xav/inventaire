@@ -935,6 +935,7 @@ PAGE = """<!doctype html>
  .tuile-accueil:hover{transform:translateY(-3px);box-shadow:0 14px 34px #0f172a3d}
  .tuile-accueil.caisse{background:linear-gradient(135deg,#2E7D32,#1b5e20)}
  .tuile-accueil.inventaire{background:linear-gradient(135deg,#2468bd,#163f78)}
+ .tuile-accueil.mobile{background:linear-gradient(135deg,#7b3fa8,#4a2370)}
  .tuile-accueil .grande-ic{font-size:60px;line-height:1}
  .tuile-accueil b{font-size:30px;margin-top:8px} .tuile-accueil span{font-size:16px;opacity:.9}
  .tuile-accueil em{margin-top:auto;font-style:normal;background:rgba(255,255,255,.18);border-radius:999px;padding:6px 14px;
@@ -2265,12 +2266,15 @@ PAGE_DEMARRAGE = """
    <span class="grande-ic">📦</span><b>Inventaire</b>
    <span>Suivre le comptage des téléphones, exports</span>
    <em>{{ inv.nom }} · {{ nb_saisies }} saisie(s)</em></a>
+  <a class="tuile-accueil mobile" href="/mobile">
+   <span class="grande-ic">📱</span><b>Compter avec un iPhone</b>
+   <span>Faire l'inventaire depuis un navigateur (iPhone, tablette, PC)</span>
+   <em>Magasin ou dépôt · scan des codes-barres</em></a>
  </div>
  <div class="raccourcis">
   <a href="/caisse/ventes">🧾 Ventes du jour</a><a href="/articles">🏷️ Articles ({{ nb_articles }})</a>
   <a href="/categories">🗂️ Catégories</a><a href="/emplacements">📍 Emplacements</a>
   <a href="/maintenance">🛠️ Maintenance</a>
-  <a href="/mobile">📱 Compter avec un iPhone / navigateur</a>
  </div>
 </main></body></html>"""
 

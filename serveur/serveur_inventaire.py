@@ -794,6 +794,9 @@ PAGE = """<!doctype html>
  .form-transfert{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding:14px 18px}
  .form-transfert.grand select,.form-transfert.grand input{font-size:17px;min-height:46px}
  .sens{display:flex;gap:8px;padding:14px 18px 0;flex-wrap:wrap}
+ .sites-stock{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+ .sites-stock a{padding:10px 20px;border-radius:999px;background:#fff;box-shadow:var(--ombre);text-decoration:none;color:var(--bleu);font-weight:700;font-size:16px}
+ .sites-stock a.actif{background:var(--bleu);color:#fff}
  .sens button{padding:10px 18px;border-radius:999px;border:1px solid #c9d6e8;background:#fff;color:var(--bleu);font-weight:700;
    font-size:15px;cursor:pointer;font-family:inherit}
  .sens button.actif{background:var(--bleu);color:#fff;border-color:var(--bleu)}
@@ -3737,6 +3740,11 @@ def caisse_ventes_csv():
 
 PAGE_STOCK = """
  {% if message %}<div class="{{ 'erreur' if echec else 'ok' }}">{{ message }}</div>{% endif %}
+ <div class="sites-stock">
+  {% for cle, lib in [('', '📦 Tout'), ('magasin', '🏪 Magasin'), ('depot', '🏭 Dépôt')] %}
+  <a href="?site={{ cle }}{{ '&categorie=' ~ (cat|urlencode) if cat is not none else '' }}{{ '&q=' ~ (q|urlencode) if q else '' }}"
+     class="{{ 'actif' if (site or '') == cle else '' }}">{{ lib }}</a>{% endfor %}
+ </div>
  {% if recomptages %}<section class="bloc alerte-rouge"><div class="bloc-titre"><h3>⚠ À recompter</h3>
   <span class="compte">{{ recomptages|length }}</span>
   <span class="nom" style="margin-left:auto">Visible sur les téléphones (écran d'accueil). Le nouveau comptage remplace l'ancien.</span></div>
@@ -3763,10 +3771,13 @@ PAGE_STOCK = """
   </table></section>{% endif %}
  <div class="outils">
   <form class="filtre" method="get">
+   {% if site %}<input type="hidden" name="site" value="{{ site }}">{% endif %}
    <input class="recherche" name="q" value="{{ q }}" placeholder="🔍 Article (référence, nom)">
    Emplacement <select name="emplacement" onchange="this.form.submit()">
     <option value="*" {% if empl is none %}selected{% endif %}>Tous</option>
-    {% for e in emplacements %}<option value="{{ e }}" {% if empl == e %}selected{% endif %}>{{ e or "(sans emplacement)" }}</option>{% endfor %}
+    {% for cle, lib, liste in groupes_empl %}{% if liste %}<optgroup label="{{ '🏪' if cle == 'magasin' else '🏭' }} {{ lib }}">
+     {% for e in liste %}<option value="{{ e }}" {% if empl == e %}selected{% endif %}>{{ e or "(sans emplacement)" }}</option>{% endfor %}
+    </optgroup>{% endif %}{% endfor %}
    </select>
    Catégorie <select name="categorie" onchange="this.form.submit()">
     <option value="*" {% if cat is none %}selected{% endif %}>Toutes</option>
@@ -3777,27 +3788,33 @@ PAGE_STOCK = """
  </div>
  <div class="chiffres">
   <div class="carte"><span class="ic">🏷️</span><b>{{ lignes|length }}</b><span class="lib">articles</span></div>
-  <div class="carte pieces"><span class="ic">📦</span><b>{{ t.stock }}</b><span class="lib">pièces en stock</span></div>
+  {% if not site %}
+  <div class="carte pieces"><span class="ic">🏪</span><b>{{ t.magasin }}</b><span class="lib">pcs au magasin</span><span class="lib" style="display:block;font-weight:800;color:#334155;margin-top:2px">{{ euros(t.valeur_magasin) }}</span></div>
+  <div class="carte pieces"><span class="ic">🏭</span><b>{{ t.depot }}</b><span class="lib">pcs au dépôt</span><span class="lib" style="display:block;font-weight:800;color:#334155;margin-top:2px">{{ euros(t.valeur_depot) }}</span></div>
+  {% endif %}
+  <div class="carte pieces"><span class="ic">📦</span><b>{{ t.stock }}</b><span class="lib">pièces en stock{{ ' au magasin' if site == 'magasin' else ' au dépôt' if site == 'depot' else ' (total)' }}</span></div>
   <div class="carte valeur"><span class="ic">💶</span><b>{{ euros(t.valeur) }}</b><span class="lib">valeur (prix d'achat)</span></div>
   <div class="carte app"><span class="ic">🛒</span><b>{{ -t.vendu }}</b><span class="lib">pièces vendues</span></div>
   {% if recomptages or bas %}<div class="carte" style="border-left:5px solid var(--rouge)"><span class="ic">⚠</span>
    <b>{{ recomptages|length }} / {{ bas|length }}</b><span class="lib">à recompter / stock bas</span></div>{% endif %}
  </div>
- <section class="bloc"><div class="bloc-titre"><h3>Stock actuel</h3><span class="compte">{{ lignes|length }}</span>
+ <section class="bloc"><div class="bloc-titre"><h3>Stock actuel{{ ' — magasin' if site == 'magasin' else ' — dépôt' if site == 'depot' else '' }}</h3><span class="compte">{{ lignes|length }}</span>
   <span class="nom" style="margin-left:auto">Stock = total des emplacements. Sous chaque emplacement : son calcul
    (comptage, ventes, pièces reçues ou envoyées ; un nouveau comptage remplace ce qui précède à cet endroit).</span></div>
   <div class="defile"><table>
   <tr><th>Article</th><th>Catégorie</th><th>{{ 'Emplacement' if empl is not none else 'Détail par emplacement' }}</th>
-   <th class="n">Vendu</th><th class="n">Stock</th><th class="n">Valeur</th></tr>
+   <th class="n">Vendu</th>{% if not site %}<th class="n">🏪 Magasin</th><th class="n">🏭 Dépôt</th>{% endif %}<th class="n">{{ 'Total' if not site else 'Stock' }}</th><th class="n">Valeur</th></tr>
   {% for l in lignes %}<tr>
    <td class="ref"><a class="lien ref-code" href="/article/{{ l.reference }}">{{ l.reference }}</a>{% if l.nom %}<div class="nom">{{ l.nom }}</div>{% endif %}</td>
    <td>{% if l.categorie %}<span class="puce">{{ l.categorie }}</span>{% endif %}</td>
-   <td>{% for e, q, v in l.detail %}<div class="empl-ligne"><span class="puce" style="{{ 'color:var(--rouge)' if q <= 0 else '' }}">📍 {{ e or "—" }} : <b>{{ q }}</b></span>
+   <td>{% for e, q, v in l.detail %}<div class="empl-ligne"><span class="puce" style="{{ 'color:var(--rouge)' if q <= 0 else '' }}">{{ '🏪' if v.site == 'magasin' else '🏭' }} {{ e or "—" }} : <b>{{ q }}</b></span>
      {% if v.vendu or v.recu or v.envoye or v.depuis %}<span class="calcul">{% if v.depuis %}↻ recompté le {{ v.depuis[8:10] }}/{{ v.depuis[5:7] }} {{ v.depuis[11:16] }} : {% endif %}compté {{ v.compte }}{% if v.vendu %} − vendu {{ -v.vendu }}{% endif %}{% if v.recu %} + reçu {{ v.recu }}{% endif %}{% if v.envoye %} − envoyé {{ v.envoye }}{% endif %}</span>{% endif %}</div>{% endfor %}</td>
    <td class="n {{ '' if l.vendu else 'vide' }}">{{ -l.vendu if l.vendu else "—" }}</td>
+   {% if not site %}<td class="n" style="{{ 'color:var(--rouge)' if l.magasin < 0 else '' }}">{{ l.magasin }}</td>
+   <td class="n" style="{{ 'color:var(--rouge)' if l.depot < 0 else '' }}">{{ l.depot }}</td>{% endif %}
    <td class="n"><b style="color:{{ 'var(--rouge)' if l.stock <= 0 else 'inherit' }}">{{ l.stock }}</b></td>
    <td class="n">{{ euros(l.valeur) if l.prix else "—" }}</td></tr>
-  {% else %}<tr><td colspan="6" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="8" class="rien">Rien en stock pour ce filtre (aucun comptage ni vente).</td></tr>{% endfor %}
   </table></div></section>
  <section class="bloc"><div class="bloc-titre"><h3>Derniers mouvements</h3><span class="compte">{{ mouvements|length }}</span></div>
   <div class="defile"><table>
@@ -3819,6 +3836,7 @@ def lignes_stock():
     inv = inventaire_actif()
     empl = request.args.get("emplacement")
     empl = None if empl is None or empl == "*" else empl
+    site, magasin = site_demande(), reglage("emplacement_caisse") or ""
     cat = filtre_categorie()
     q = (request.args.get("q") or "").strip().lower()
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, categorie, prix FROM articles")}
@@ -3832,6 +3850,9 @@ def lignes_stock():
         vide_masque = v["stock"] == 0 and ailleurs[ref]
         if empl is not None and (e != empl or vide_masque):
             continue
+        site_e = site_de(e, magasin)
+        if site and site_e != site:
+            continue
         f = fiches.get(ref)
         nom, categorie, prix = (f["nom"], f["categorie"], f["prix"]) if f else ("", "", 0)
         if cat is not None and categorie != cat:
@@ -3839,15 +3860,19 @@ def lignes_stock():
         if q and q not in ref.lower() and q not in (nom or "").lower():
             continue
         g = groupes.setdefault(ref, {"reference": ref, "nom": nom, "categorie": categorie, "prix": prix or 0,
-                                     "compte": 0, "mouv": 0, "vendu": 0, "transf": 0, "stock": 0, "detail": []})
+                                     "compte": 0, "mouv": 0, "vendu": 0, "transf": 0, "stock": 0, "detail": [],
+                                     "magasin": 0, "depot": 0})
         for k in ("compte", "mouv", "vendu", "transf", "stock"):
             g[k] += v[k]
+        g[site_e] += v["stock"]
         if not vide_masque:
-            g["detail"].append((e, v["stock"], v))
+            g["detail"].append((e, v["stock"], dict(v, site=site_e)))
     lignes = sorted(groupes.values(), key=lambda g: cle_naturelle(g["reference"]))
     for g in lignes:
         g["valeur"] = g["stock"] * g["prix"] if g["stock"] > 0 else 0
-        g["detail"].sort(key=lambda x: cle_naturelle(x[0]))
+        g["valeur_magasin"] = g["magasin"] * g["prix"] if g["magasin"] > 0 else 0
+        g["valeur_depot"] = g["depot"] * g["prix"] if g["depot"] > 0 else 0
+        g["detail"].sort(key=lambda x: (x[2]["site"] != "magasin", cle_naturelle(x[0])))
     return inv, empl, cat, q, lignes
 
 
@@ -4003,24 +4028,34 @@ def page_transfert():
 @app.get("/stock")
 def stock():
     inv, empl, cat, q, lignes = lignes_stock()
-    emplacements = sorted({e for (_, e) in stock_actuel(inv["id"])} | set(liste_emplacements()), key=cle_naturelle)
-    mouvements = db().execute("SELECT * FROM mouvements WHERE inventaire = ? ORDER BY id DESC LIMIT 40",
-                              (inv["id"],)).fetchall()
+    site = site_demande()
+    magasin = reglage("emplacement_caisse")
+    tous = sorted({e for (_, e) in stock_actuel(inv["id"])} | set(liste_emplacements()), key=cle_naturelle)
+    groupes_empl = [(cle, SITES[cle], [e for e in tous if site_de(e, magasin) == cle])
+                    for cle in ("magasin", "depot") if not site or site == cle]
+    emplacements = [e for _, _, liste in groupes_empl for e in liste]
+    mouvements = [m for m in db().execute("SELECT * FROM mouvements WHERE inventaire = ? ORDER BY id DESC LIMIT 200",
+                                          (inv["id"],)) if not site or site_de(m["emplacement"], magasin) == site][:40]
     t = {"stock": sum(l["stock"] for l in lignes), "valeur": sum(l["valeur"] for l in lignes),
          "vendu": sum(l["vendu"] for l in lignes)}
-    magasin = reglage("emplacement_caisse")
+    for k in ("magasin", "depot"):
+        t[k] = sum(l[k] for l in lignes)
+        t["valeur_" + k] = sum(l["valeur_" + k] for l in lignes)
     stocks = stock_actuel(inv["id"])
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, stock_min FROM articles")}
     recomptages = []
     for r in recomptages_ouverts():
+        if site and site_de(r["emplacement"], magasin) != site:
+            continue
         d = dict(r)
         d["nom"] = fiches[r["reference"]]["nom"] if r["reference"] in fiches else ""
         d["stock"] = stocks.get((r["reference"], r["emplacement"]), {}).get("stock", 0)
         recomptages.append(d)
-    bas = articles_stock_bas(stocks, magasin, fiches)
+    bas = articles_stock_bas(stocks, magasin, fiches) if site != "depot" else []
     return render_template_string(
         entete("Stock", "stock") + PAGE_STOCK, lignes=lignes, empl=empl, cat=cat, q=q, inv=inv, t=t,
-        emplacements=emplacements, categories=liste_categories(), mouvements=mouvements, euros=euros,
+        emplacements=emplacements, groupes_empl=groupes_empl, site=site,
+        categories=liste_categories(), mouvements=mouvements, euros=euros,
         recomptages=recomptages, bas=bas, magasin=magasin,
         refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
@@ -4032,12 +4067,12 @@ def stock_csv():
     inv, empl, cat, q, lignes = lignes_stock()
     sortie = io.StringIO()
     w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
-    w.writerow(["reference", "nom", "categorie", "emplacement", "compte", "vendu", "stock", "prix_achat", "valeur"])
+    w.writerow(["reference", "nom", "categorie", "site", "emplacement", "compte", "vendu", "stock", "prix_achat", "valeur"])
     for l in lignes:
-        for e, s, _ in l["detail"]:
-            w.writerow([l["reference"], l["nom"], l["categorie"], e, "", "", s, nombre_csv(l["prix"]) if l["prix"] else "",
-                        nombre_csv(s * l["prix"]) if l["prix"] and s > 0 else ""])
-        w.writerow([l["reference"], l["nom"], l["categorie"], "TOTAL", l["compte"], -l["vendu"], l["stock"],
+        for e, s, v in l["detail"]:
+            w.writerow([l["reference"], l["nom"], l["categorie"], SITES[v["site"]], e, "", "", s,
+                        nombre_csv(l["prix"]) if l["prix"] else "", nombre_csv(s * l["prix"]) if l["prix"] and s > 0 else ""])
+        w.writerow([l["reference"], l["nom"], l["categorie"], "", "TOTAL", l["compte"], -l["vendu"], l["stock"],
                     nombre_csv(l["prix"]) if l["prix"] else "", nombre_csv(l["valeur"])])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="stock_{datetime.now():%Y%m%d}.csv"'})

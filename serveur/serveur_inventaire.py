@@ -491,6 +491,16 @@ def chemin_logo():
     return None
 
 
+CHAMPS_SOCIETE = [("nom", "Nom de la société", "ex. Cliteur SRL"), ("adresse", "Adresse", "Rue, numéro\nCode postal Ville"),
+                  ("tva", "N° de TVA / d'entreprise", "BE 0xxx.xxx.xxx"), ("telephone", "Téléphone", ""),
+                  ("email", "E-mail", ""), ("site", "Site web", "www.cliteur.be"), ("iban", "IBAN", "BE.. .... .... ....")]
+
+
+def societe():
+    """Coordonnées de la société (Maintenance) : en-tête des rapports, tickets…"""
+    return {cle: reglage("societe_" + cle) for cle, _, _ in CHAMPS_SOCIETE}
+
+
 def logo_html():
     """Balise du logo pour l'en-tête (version dans l'adresse pour que le navigateur recharge un nouveau logo)."""
     f = chemin_logo()
@@ -2330,16 +2340,8 @@ PAGE_RAPPORT = """
   <a class="petit" style="text-decoration:none" href="/rapport/stock.csv">⬇ Stock valorisé (CSV)</a>
  </form>
 
- <details class="pas-imprime" style="margin:-8px 0 16px" {% if not societe %}open{% endif %}>
-  <summary class="nom" style="cursor:pointer">🏢 Coordonnées de la société (en-tête du rapport)</summary>
-  <form method="post" action="/rapport/societe" class="rapport-form" style="margin-top:8px">
-   <label>Nom<input name="nom" value="{{ societe }}" placeholder="ex. Cliteur SRL" style="min-width:220px"></label>
-   <label>Adresse<textarea name="adresse" rows="2" style="font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px;min-width:260px">{{ adresse }}</textarea></label>
-   <label>N° de TVA / entreprise<input name="tva" value="{{ num_tva }}" placeholder="BE 0xxx.xxx.xxx"></label>
-   <input type="hidden" name="retour" value="{{ request.full_path }}">
-   <button class="petit plein">Enregistrer</button>
-  </form>
- </details>
+ {% if not soc.nom %}<p class="avert pas-imprime" style="margin:-6px 0 14px">🏢 Les coordonnées de la société (en-tête du rapport) se
+  remplissent dans <a class="lien" href="/maintenance#societe">Maintenance → Société</a>.</p>{% endif %}
  <div class="feuille">
   <div class="tete">
    <div>
@@ -2349,7 +2351,7 @@ PAGE_RAPPORT = """
    </div>
    <div style="text-align:right">
     {% if logo %}<img src="{{ logo }}" alt=""><br>{% endif %}
-    <div class="soc">{% if societe %}<b>{{ societe }}</b><br>{% endif %}{% if adresse %}{{ adresse|replace('\\n', '<br>')|safe }}<br>{% endif %}{% if num_tva %}TVA {{ num_tva }}{% endif %}</div>
+    <div class="soc">{% if soc.nom %}<b>{{ soc.nom }}</b><br>{% endif %}{% if soc.adresse %}{% for l in soc.adresse.splitlines() %}{{ l }}<br>{% endfor %}{% endif %}{% if soc.tva %}TVA {{ soc.tva }}<br>{% endif %}{% if soc.telephone %}☎ {{ soc.telephone }}<br>{% endif %}{% if soc.email %}{{ soc.email }}<br>{% endif %}{% if soc.site %}{{ soc.site }}{% endif %}</div>
    </div>
   </div>
 
@@ -2447,7 +2449,7 @@ def rapport():
         genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
         raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
         logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
-        societe=reglage("societe_nom"), adresse=reglage("societe_adresse"), num_tva=reglage("societe_tva"),
+        soc=societe(),
     )
 
 
@@ -2520,7 +2522,7 @@ PAGE_RAPPORT_INVENTAIRE = """
    </div>
    <div style="text-align:right">
     {% if logo %}<img src="{{ logo }}" alt=""><br>{% endif %}
-    <div class="soc">{% if societe %}<b>{{ societe }}</b><br>{% endif %}{% if adresse %}{{ adresse|replace('\\n', '<br>')|safe }}<br>{% endif %}{% if num_tva %}TVA {{ num_tva }}{% endif %}</div>
+    <div class="soc">{% if soc.nom %}<b>{{ soc.nom }}</b><br>{% endif %}{% if soc.adresse %}{% for l in soc.adresse.splitlines() %}{{ l }}<br>{% endfor %}{% endif %}{% if soc.tva %}TVA {{ soc.tva }}<br>{% endif %}{% if soc.telephone %}☎ {{ soc.telephone }}<br>{% endif %}{% if soc.email %}{{ soc.email }}<br>{% endif %}{% if soc.site %}{{ soc.site }}{% endif %}</div>
    </div>
   </div>
 
@@ -2625,18 +2627,8 @@ def rapport_inventaire():
         liste_non_comptes=sorted((a for r, a in fiches.items() if r not in comptees), key=lambda a: cle_naturelle(a["reference"])),
         debut=fr(inv["debut"]), fin=fr(dates[-1]) if dates else "", genere=datetime.now().strftime("%d/%m/%Y à %H:%M"),
         logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
-        societe=reglage("societe_nom"), adresse=reglage("societe_adresse"), num_tva=reglage("societe_tva"),
+        soc=societe(),
     )
-
-
-@app.post("/rapport/societe")
-def rapport_societe():
-    f = request.form
-    ecrire_reglage("societe_nom", (f.get("nom") or "").strip()[:120])
-    ecrire_reglage("societe_adresse", (f.get("adresse") or "").strip()[:300])
-    ecrire_reglage("societe_tva", (f.get("tva") or "").strip()[:40])
-    retour = f.get("retour") or "/rapport"
-    return redirect(retour if retour.startswith("/rapport") else "/rapport")
 
 
 @app.get("/rapport/journal.csv")
@@ -3296,7 +3288,9 @@ PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><tit
 </style></head><body>
 <div class="outils"><button onclick="window.print()">🖨 Imprimer</button></div>
 <div class="ticket">
- <div class="centre">{% if logo %}<img src="{{ logo }}"><br>{% endif %}<b>Ticket n° {{ v.id }}</b><br>
+ <div class="centre">{% if logo %}<img src="{{ logo }}"><br>{% endif %}{% if soc.nom %}<b>{{ soc.nom }}</b><br>{% endif %}
+  {% if soc.adresse %}{% for l in soc.adresse.splitlines() %}{{ l }}<br>{% endfor %}{% endif %}{% if soc.telephone %}☎ {{ soc.telephone }}<br>{% endif %}
+  {% if soc.tva %}TVA {{ soc.tva }}<br>{% endif %}<br><b>Ticket n° {{ v.id }}</b><br>
   <span class="petit">{{ v.date[8:10] }}/{{ v.date[5:7] }}/{{ v.date[:4] }} {{ v.date[11:16] }}</span></div>
  {% if v.statut == 'annulee' %}<div class="annule centre">VENTE ANNULÉE</div>{% endif %}
  <div class="sep"></div>
@@ -3321,7 +3315,7 @@ def caisse_ticket(vid):
         return "Ticket introuvable", 404
     lignes = db().execute("SELECT * FROM ventes_lignes WHERE vente = ? ORDER BY id", (vid,)).fetchall()
     f = chemin_logo()
-    return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES,
+    return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES, soc=societe(),
                                   logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
                                   imprimer=request.args.get("imprimer"))
 
@@ -3749,6 +3743,16 @@ PAGE_MAINTENANCE = """
    </table>
    <p><a class="petit" style="text-decoration:none" href="/maintenance#serveur">↻ Actualiser</a></p>
   </div>
+  <div class="carte-maint" id="societe" data-resume="{{ soc.nom or 'À compléter' }}">
+   <h3>🏢 Société</h3>
+   <p class="nom">Coordonnées reprises en en-tête des rapports (gestion, inventaire) et sur les tickets de caisse.</p>
+   <form method="post" action="/maintenance/societe" class="pile" style="max-width:520px">
+    {% for cle, libelle, exemple in champs_societe %}<label class="lib">{{ libelle }}</label>
+    {% if cle == 'adresse' %}<textarea name="{{ cle }}" rows="2" placeholder="{{ exemple }}" style="font:inherit;padding:9px 12px;border:1px solid #c9d6e8;border-radius:8px">{{ soc[cle] }}</textarea>
+    {% else %}<input name="{{ cle }}" value="{{ soc[cle] }}" placeholder="{{ exemple }}" style="padding:9px 12px">{% endif %}{% endfor %}
+    <button class="petit plein">💾 Enregistrer</button>
+   </form>
+  </div>
   <div class="carte-maint" id="logo" data-resume="{{ 'Logo en place' if logo else 'Aucun logo' }}">
    <h3>🖼️ Logo</h3>
    <p class="nom">Affiché en haut à droite de toutes les pages. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
@@ -3962,7 +3966,7 @@ def maintenance():
         nb_emplacements=db().execute("SELECT COUNT(*) FROM emplacements").fetchone()[0],
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
-        infos=infos_serveur(), cle=etat_cle(),
+        infos=infos_serveur(), cle=etat_cle(), soc=societe(), champs_societe=CHAMPS_SOCIETE,
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
@@ -4508,6 +4512,13 @@ def maintenance_articles_site():
     if sans_nom:
         message += f" ; nom non trouvé pour : {', '.join(sans_nom[:8])}"
     return redirect(url_for("maintenance", ok=message + "."))
+
+
+@app.post("/maintenance/societe")
+def maintenance_societe():
+    for cle, _, _ in CHAMPS_SOCIETE:
+        ecrire_reglage("societe_" + cle, (request.form.get(cle) or "").strip()[:300 if cle == "adresse" else 120])
+    return redirect(url_for("maintenance", ok="Coordonnées de la société enregistrées ✓") + "#societe")
 
 
 @app.post("/maintenance/caisse")

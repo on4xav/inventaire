@@ -31,7 +31,7 @@ import threading
 import time
 import unicodedata
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 import html as html_mod
 import urllib.parse
@@ -469,7 +469,7 @@ def menu(actif):
     entrees = [("demarrage", "/", "🏠", "Accueil"), ("caisse", "/caisse", "🛒", "Caisse"),
                ("accueil", "/inventaire", "📦", "Inventaire"), ("stock", "/stock", "📊", "Stock"),
                ("transfert", "/transfert", "🔁", "Transfert"),
-               ("articles", "/articles", "🏷️", "Articles"),
+               ("articles", "/articles", "🏷️", "Articles"), ("rapport", "/rapport", "📑", "Rapport"),
                ("categories", "/categories", "🗂️", "Catégories"),
                ("emplacements", "/emplacements", "📍", "Emplacements"), ("maj", "/maj", "🔄", "Mise à jour"),
                ("maintenance", "/maintenance", "🛠️", "Maintenance")]
@@ -2167,6 +2167,324 @@ def api_mobile():
         recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
                       "motif": r["motif"]} for r in recomptages_ouverts()],
     )
+
+# ---------------------------------------------------------------- rapport pour le comptable
+
+MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+           "novembre", "décembre"]
+
+
+def periode_rapport():
+    """(du, au) en AAAA-MM-JJ ; par défaut : du 1er janvier à aujourd'hui."""
+    aujourdhui = datetime.now().date()
+    def lire(cle, defaut):
+        try:
+            return datetime.strptime(request.args.get(cle, ""), "%Y-%m-%d").date()
+        except ValueError:
+            return defaut
+    du, au = lire("du", aujourdhui.replace(month=1, day=1)), lire("au", aujourdhui)
+    return (du, au) if du <= au else (au, du)
+
+
+def donnees_rapport(du, au, tva):
+    debut, fin = du.strftime("%Y-%m-%d"), au.strftime("%Y-%m-%d") + " 23:59:59"
+    ventes = db().execute("SELECT * FROM ventes WHERE date BETWEEN ? AND ?", (debut, fin)).fetchall()
+    ok = [v for v in ventes if v["statut"] != "annulee"]
+    annulees = [v for v in ventes if v["statut"] == "annulee"]
+    fiches = {a["reference"]: a for a in db().execute("SELECT * FROM articles")}
+    lignes = db().execute(
+        "SELECT l.*, v.date FROM ventes_lignes l JOIN ventes v ON v.id = l.vente "
+        "WHERE v.statut != 'annulee' AND v.date BETWEEN ? AND ?", (debut, fin)).fetchall()
+    k = 1 + tva / 100
+    ttc = sum(v["total"] for v in ok)
+    cout = sum(l["quantite"] * ((fiches.get(l["reference"]) or {"prix": 0})["prix"] or 0) for l in lignes)
+    sans_prix_achat = sorted({l["reference"] for l in lignes if not (fiches.get(l["reference"]) and fiches[l["reference"]]["prix"])})
+    r = {"ttc": ttc, "htva": ttc / k, "tva": ttc - ttc / k, "nb": len(ok), "panier": ttc / len(ok) if ok else 0,
+         "pieces": sum(l["quantite"] for l in lignes), "cout": cout,
+         "marge": ttc / k - cout, "taux_marge": (ttc / k - cout) / (ttc / k) * 100 if ttc else 0,
+         "annulees_nb": len(annulees), "annulees_total": sum(v["total"] for v in annulees),
+         "sans_prix_achat": sans_prix_achat}
+    # par mode de paiement
+    modes = {}
+    for v in ok:
+        m = modes.setdefault(v["paiement"], {"nb": 0, "total": 0})
+        m["nb"] += 1
+        m["total"] += v["total"]
+    r["modes"] = [{"mode": MODES.get(cle, cle), **m} for cle, m in sorted(modes.items(), key=lambda x: -x[1]["total"])]
+    # par mois
+    mois = {}
+    for v in ok:
+        cle = v["date"][:7]
+        m = mois.setdefault(cle, {"nb": 0, "ttc": 0})
+        m["nb"] += 1
+        m["ttc"] += v["total"]
+    maxi = max((m["ttc"] for m in mois.values()), default=0) or 1
+    r["mois"] = [{"libelle": f"{MOIS_FR[int(c[5:7]) - 1]} {c[:4]}", "nb": m["nb"], "ttc": m["ttc"], "htva": m["ttc"] / k,
+                  "pct": m["ttc"] / maxi * 100} for c, m in sorted(mois.items())]
+    # par catégorie et par article
+    cats, arts = {}, {}
+    for l in lignes:
+        f = fiches.get(l["reference"])
+        cat = (f["categorie"] if f else "") or "(sans catégorie)"
+        c_achat = l["quantite"] * ((f["prix"] if f else 0) or 0)
+        for d, cle, extra in ((cats, cat, {}), (arts, l["reference"], {"nom": (f["nom"] if f else "") or l["nom"],
+                                                                       "categorie": cat})):
+            e = d.setdefault(cle, {"pieces": 0, "ttc": 0, "cout": 0, **extra})
+            e["pieces"] += l["quantite"]
+            e["ttc"] += l["total"]
+            e["cout"] += c_achat
+    for d in (cats, arts):
+        for e in d.values():
+            e["htva"] = e["ttc"] / k
+            e["marge"] = e["htva"] - e["cout"]
+            e["part"] = e["ttc"] / ttc * 100 if ttc else 0
+    r["categories"] = sorted(({"nom": n, **e} for n, e in cats.items()), key=lambda x: -x["ttc"])
+    r["top"] = sorted(({"reference": n, **e} for n, e in arts.items()), key=lambda x: -x["ttc"])[:15]
+    # valorisation du stock (aujourd'hui)
+    stock_cat, stock_empl, valeur, valeur_vente, sans_prix_stock = {}, {}, 0, 0, set()
+    for (ref, empl), v in stock_actuel(inventaire_actif()["id"]).items():
+        if v["stock"] <= 0:
+            continue
+        f = fiches.get(ref)
+        pa, pv = ((f["prix"] or 0), (f["prix_vente"] or 0)) if f else (0, 0)
+        if not pa:
+            sans_prix_stock.add(ref)
+        cat = (f["categorie"] if f else "") or "(sans catégorie)"
+        for d, cle in ((stock_cat, cat), (stock_empl, empl or "(sans emplacement)")):
+            e = d.setdefault(cle, {"pieces": 0, "valeur": 0, "valeur_vente": 0, "refs": set()})
+            e["pieces"] += v["stock"]
+            e["valeur"] += v["stock"] * pa
+            e["valeur_vente"] += v["stock"] * pv
+            e["refs"].add(ref)
+        valeur += v["stock"] * pa
+        valeur_vente += v["stock"] * pv
+    r["stock_categories"] = sorted(({"nom": n, **e, "refs": len(e["refs"])} for n, e in stock_cat.items()),
+                                   key=lambda x: -x["valeur"])
+    r["stock_emplacements"] = sorted(({"nom": n, **e, "refs": len(e["refs"])} for n, e in stock_empl.items()),
+                                     key=lambda x: cle_naturelle(x["nom"]))
+    r["stock_valeur"], r["stock_valeur_vente"] = valeur, valeur_vente
+    r["stock_pieces"] = sum(e["pieces"] for e in stock_cat.values())
+    r["stock_refs"] = len({ref for e in stock_cat.values() for ref in e["refs"]})
+    r["sans_prix_stock"] = sorted(sans_prix_stock, key=cle_naturelle)
+    return r
+
+
+PAGE_RAPPORT = """
+ <style>
+  .rapport-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:#fff;border-radius:14px;padding:14px 18px;
+    box-shadow:var(--ombre);margin-bottom:18px}
+  .rapport-form label{font-size:13px;font-weight:700;color:var(--gris);display:flex;flex-direction:column;gap:4px}
+  .rapport-form input{font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px}
+  .rapides{display:flex;gap:6px;flex-wrap:wrap}
+  .rapides a{font-size:13px;padding:6px 10px;border-radius:999px;background:#e3ebf7;color:var(--bleu);text-decoration:none;font-weight:600}
+  .feuille{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:34px 40px;max-width:1000px;margin:0 auto;color:#0f172a}
+  .feuille .tete{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;border-bottom:3px solid var(--bleu);padding-bottom:16px}
+  .feuille .tete img{max-height:70px;max-width:220px}
+  .feuille h1{font-size:26px;margin:0 0 4px} .feuille h2{font-size:18px;margin:28px 0 10px;color:var(--bleu);
+    border-bottom:1px solid var(--bord);padding-bottom:6px} .feuille .soc{font-size:13.5px;color:#334155;line-height:1.5}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:20px}
+  .kpi{border:1px solid var(--bord);border-radius:12px;padding:12px 14px}
+  .kpi b{display:block;font-size:21px;margin-top:2px} .kpi span{font-size:12px;color:var(--gris);text-transform:uppercase;letter-spacing:.04em}
+  .kpi small{display:block;font-size:12px;color:var(--gris);margin-top:2px}
+  .feuille table{width:100%;border-collapse:collapse;font-size:13.5px;box-shadow:none;border-radius:0}
+  .feuille th{background:#f1f5fb;text-align:left;padding:7px 8px;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#475569}
+  .feuille td{padding:6px 8px;border-bottom:1px solid #eef2f7} .feuille td.n,.feuille th.n{text-align:right;white-space:nowrap}
+  .feuille tr.total td{font-weight:800;border-top:2px solid #cbd5e1;background:#fafbfd}
+  .barre{height:10px;background:var(--bleu);border-radius:5px;min-width:2px}
+  .note{font-size:12px;color:#475569;line-height:1.5;margin-top:26px;border-top:1px solid var(--bord);padding-top:10px}
+  .avert{background:#fff8e6;border:1px solid #f0d48a;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-top:8px}
+  .deux{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  @media (max-width:800px){.kpis{grid-template-columns:repeat(2,1fr)}.deux{grid-template-columns:1fr}.feuille{padding:20px}}
+  @media print{
+    @page{size:A4;margin:12mm}
+    body{background:#fff} header,.rapport-form,.pas-imprime{display:none!important} main{padding:0;max-width:none}
+    .feuille{box-shadow:none;padding:0;max-width:none;border-radius:0}
+    .feuille h2{break-after:avoid} .bloc-r{break-inside:avoid}
+    .kpis{grid-template-columns:repeat(4,1fr)} .deux{grid-template-columns:1fr 1fr}
+    a{color:inherit;text-decoration:none}
+  }
+ </style>
+ <form class="rapport-form" method="get">
+  <label>Du<input type="date" name="du" value="{{ du }}"></label>
+  <label>Au<input type="date" name="au" value="{{ au }}"></label>
+  <label>TVA sur les ventes (%)<input name="tva" value="{{ tva_txt }}" style="width:80px" inputmode="decimal"></label>
+  <button class="petit plein">Afficher</button>
+  <div class="rapides">
+   {% for libelle, d1, d2 in raccourcis %}<a href="?du={{ d1 }}&au={{ d2 }}&tva={{ tva_txt }}">{{ libelle }}</a>{% endfor %}
+  </div>
+  <span style="flex:1"></span>
+  <button type="button" class="petit plein" onclick="window.print()">🖨 Imprimer / PDF</button>
+  <a class="petit" style="text-decoration:none" href="/rapport/journal.csv?du={{ du }}&au={{ au }}">⬇ Journal des ventes (CSV)</a>
+  <a class="petit" style="text-decoration:none" href="/rapport/stock.csv">⬇ Stock valorisé (CSV)</a>
+ </form>
+
+ <details class="pas-imprime" style="margin:-8px 0 16px" {% if not societe %}open{% endif %}>
+  <summary class="nom" style="cursor:pointer">🏢 Coordonnées de la société (en-tête du rapport)</summary>
+  <form method="post" action="/rapport/societe" class="rapport-form" style="margin-top:8px">
+   <label>Nom<input name="nom" value="{{ societe }}" placeholder="ex. Cliteur SRL" style="min-width:220px"></label>
+   <label>Adresse<textarea name="adresse" rows="2" style="font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px;min-width:260px">{{ adresse }}</textarea></label>
+   <label>N° de TVA / entreprise<input name="tva" value="{{ num_tva }}" placeholder="BE 0xxx.xxx.xxx"></label>
+   <input type="hidden" name="retour" value="{{ request.full_path }}">
+   <button class="petit plein">Enregistrer</button>
+  </form>
+ </details>
+ <div class="feuille">
+  <div class="tete">
+   <div>
+    <h1>Rapport de gestion</h1>
+    <div style="font-size:16px">Période du <b>{{ du_fr }}</b> au <b>{{ au_fr }}</b></div>
+    <div class="soc" style="margin-top:6px">Établi le {{ genere }} · ventes de la caisse et stock du serveur d'inventaire</div>
+   </div>
+   <div style="text-align:right">
+    {% if logo %}<img src="{{ logo }}" alt=""><br>{% endif %}
+    <div class="soc">{% if societe %}<b>{{ societe }}</b><br>{% endif %}{% if adresse %}{{ adresse|replace('\\n', '<br>')|safe }}<br>{% endif %}{% if num_tva %}TVA {{ num_tva }}{% endif %}</div>
+   </div>
+  </div>
+
+  <div class="kpis">
+   <div class="kpi"><span>Chiffre d'affaires TVAC</span><b>{{ euros(r.ttc) }}</b><small>{{ r.nb }} ticket(s)</small></div>
+   <div class="kpi"><span>Chiffre d'affaires HTVA</span><b>{{ euros(r.htva) }}</b><small>TVA {{ tva_txt }} % : {{ euros(r.tva) }}</small></div>
+   <div class="kpi"><span>Marge brute estimée</span><b>{{ euros(r.marge) }}</b><small>{{ '%.1f'|format(r.taux_marge) }} % du CA HTVA</small></div>
+   <div class="kpi"><span>Valeur du stock</span><b>{{ euros(r.stock_valeur) }}</b><small>au prix d'achat · {{ r.stock_pieces }} pcs</small></div>
+  </div>
+
+  <h2>1. Ventes par mode de paiement</h2>
+  <div class="bloc-r"><table><tr><th>Mode</th><th class="n">Tickets</th><th class="n">Montant TVAC</th><th class="n">Part</th></tr>
+   {% for m in r.modes %}<tr><td>{{ m.mode }}</td><td class="n">{{ m.nb }}</td><td class="n">{{ euros(m.total) }}</td>
+    <td class="n">{{ '%.1f'|format(m.total / r.ttc * 100 if r.ttc else 0) }} %</td></tr>
+   {% else %}<tr><td colspan="4" class="nom">Aucune vente sur la période.</td></tr>{% endfor %}
+   {% if r.modes %}<tr class="total"><td>Total</td><td class="n">{{ r.nb }}</td><td class="n">{{ euros(r.ttc) }}</td><td class="n">100 %</td></tr>{% endif %}
+  </table>
+  <p class="soc">Panier moyen : <b>{{ euros(r.panier) }}</b> · {{ r.pieces }} pièce(s) vendue(s)
+   {% if r.annulees_nb %} · {{ r.annulees_nb }} vente(s) annulée(s) pour {{ euros(r.annulees_total) }} (non comptées){% endif %}</p></div>
+
+  {% if r.mois|length > 1 %}<h2>2. Évolution mensuelle</h2>
+  <div class="bloc-r"><table><tr><th>Mois</th><th class="n">Tickets</th><th class="n">CA TVAC</th><th class="n">CA HTVA</th><th style="width:35%"></th></tr>
+   {% for m in r.mois %}<tr><td>{{ m.libelle }}</td><td class="n">{{ m.nb }}</td><td class="n">{{ euros(m.ttc) }}</td><td class="n">{{ euros(m.htva) }}</td>
+    <td><div class="barre" style="width:{{ m.pct }}%"></div></td></tr>{% endfor %}
+  </table></div>{% endif %}
+
+  <h2>{{ 3 if r.mois|length > 1 else 2 }}. Ventes par catégorie</h2>
+  <div class="bloc-r"><table><tr><th>Catégorie</th><th class="n">Pièces</th><th class="n">CA TVAC</th><th class="n">CA HTVA</th>
+   <th class="n">Coût d'achat</th><th class="n">Marge HTVA</th><th class="n">Part du CA</th></tr>
+   {% for c in r.categories %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.ttc) }}</td>
+    <td class="n">{{ euros(c.htva) }}</td><td class="n">{{ euros(c.cout) }}</td><td class="n">{{ euros(c.marge) }}</td>
+    <td class="n">{{ '%.1f'|format(c.part) }} %</td></tr>
+   {% else %}<tr><td colspan="7" class="nom">Aucune vente sur la période.</td></tr>{% endfor %}
+   {% if r.categories %}<tr class="total"><td>Total</td><td class="n">{{ r.pieces }}</td><td class="n">{{ euros(r.ttc) }}</td>
+    <td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.cout) }}</td><td class="n">{{ euros(r.marge) }}</td><td class="n">100 %</td></tr>{% endif %}
+  </table></div>
+
+  {% if r.top %}<h2>{{ 4 if r.mois|length > 1 else 3 }}. Articles les plus vendus</h2>
+  <div class="bloc-r"><table><tr><th>Référence</th><th>Article</th><th class="n">Pièces</th><th class="n">CA TVAC</th><th class="n">Marge HTVA</th></tr>
+   {% for a in r.top %}<tr><td><b>{{ a.reference }}</b></td><td>{{ a.nom }}<div class="soc">{{ a.categorie }}</div></td>
+    <td class="n">{{ a.pieces }}</td><td class="n">{{ euros(a.ttc) }}</td><td class="n">{{ euros(a.marge) }}</td></tr>{% endfor %}
+  </table></div>{% endif %}
+
+  <h2>{{ 5 if r.mois|length > 1 else 4 }}. Valorisation du stock au {{ genere_date }}</h2>
+  <div class="deux">
+   <div class="bloc-r"><table><tr><th>Par catégorie</th><th class="n">Réf.</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
+    {% for c in r.stock_categories %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.valeur) }}</td></tr>
+    {% else %}<tr><td colspan="4" class="nom">Pas de stock compté.</td></tr>{% endfor %}
+    <tr class="total"><td>Total</td><td class="n">{{ r.stock_refs }}</td><td class="n">{{ r.stock_pieces }}</td><td class="n">{{ euros(r.stock_valeur) }}</td></tr>
+   </table></div>
+   <div class="bloc-r"><table><tr><th>Par emplacement</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
+    {% for e in r.stock_emplacements %}<tr><td>{{ e.nom }}</td><td class="n">{{ e.pieces }}</td><td class="n">{{ euros(e.valeur) }}</td></tr>{% endfor %}
+    <tr class="total"><td>Total</td><td class="n">{{ r.stock_pieces }}</td><td class="n">{{ euros(r.stock_valeur) }}</td></tr>
+   </table>
+   <p class="soc">Valeur de vente potentielle du stock : <b>{{ euros(r.stock_valeur_vente) }}</b> TVAC.</p></div>
+  </div>
+
+  {% if r.sans_prix_achat or r.sans_prix_stock %}<div class="avert pas-imprime-non">
+   ⚠ <b>Prix d'achat manquants</b> : ces articles comptent pour 0 € dans le coût d'achat et la valeur du stock.
+   {% if r.sans_prix_stock %}<br>En stock : {{ r.sans_prix_stock[:25]|join(', ') }}{% if r.sans_prix_stock|length > 25 %} … (+{{ r.sans_prix_stock|length - 25 }}){% endif %}{% endif %}
+   {% if r.sans_prix_achat %}<br>Vendus : {{ r.sans_prix_achat[:25]|join(', ') }}{% if r.sans_prix_achat|length > 25 %} …{% endif %}{% endif %}
+  </div>{% endif %}
+
+  <div class="note">
+   <b>Méthode.</b> Chiffre d'affaires : tickets de caisse non annulés de la période (prix de vente TVA comprise).
+   HTVA et TVA calculés au taux unique de {{ tva_txt }} % (indicatif : à vérifier si plusieurs taux s'appliquent).
+   Coût d'achat et marge : pièces vendues × prix d'achat actuel de la fiche article. Stock : dernier comptage
+   d'inventaire ± ventes et transferts enregistrés depuis, valorisé au prix d'achat de la fiche, à la date d'établissement du rapport.
+   Les ventes hors caisse (factures, ventes en gros) ne sont pas incluses.
+  </div>
+ </div>
+</main></body></html>"""
+
+
+@app.get("/rapport")
+def rapport():
+    du, au = periode_rapport()
+    try:
+        tva = float((request.args.get("tva") or reglage("rapport_tva") or "21").replace(",", "."))
+    except ValueError:
+        tva = 21.0
+    if request.args.get("tva"):
+        ecrire_reglage("rapport_tva", str(tva))
+    r = donnees_rapport(du, au, tva)
+    j = datetime.now().date()
+    premier_mois = j.replace(day=1)
+    mois_dernier_fin = premier_mois - timedelta(days=1)
+    raccourcis = [("Ce mois", premier_mois, j), ("Mois dernier", mois_dernier_fin.replace(day=1), mois_dernier_fin),
+                  ("Cette année", j.replace(month=1, day=1), j),
+                  ("Année dernière", j.replace(year=j.year - 1, month=1, day=1), j.replace(year=j.year - 1, month=12, day=31))]
+    tva_txt = f"{tva:g}".replace(".", ",")
+    return render_template_string(
+        entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, du=du.isoformat(), au=au.isoformat(),
+        du_fr=du.strftime("%d/%m/%Y"), au_fr=au.strftime("%d/%m/%Y"), tva_txt=tva_txt,
+        genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
+        raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
+        logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
+        societe=reglage("societe_nom"), adresse=reglage("societe_adresse"), num_tva=reglage("societe_tva"),
+    )
+
+
+@app.post("/rapport/societe")
+def rapport_societe():
+    f = request.form
+    ecrire_reglage("societe_nom", (f.get("nom") or "").strip()[:120])
+    ecrire_reglage("societe_adresse", (f.get("adresse") or "").strip()[:300])
+    ecrire_reglage("societe_tva", (f.get("tva") or "").strip()[:40])
+    retour = f.get("retour") or "/rapport"
+    return redirect(retour if retour.startswith("/rapport") else "/rapport")
+
+
+@app.get("/rapport/journal.csv")
+def rapport_journal():
+    du, au = periode_rapport()
+    out = io.StringIO()
+    w = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    w.writerow(["ticket", "date", "paiement", "statut", "reference", "article", "quantite", "prix_unitaire_tvac", "total_tvac"])
+    for l in db().execute(
+            "SELECT v.id, v.date, v.paiement, v.statut, l.reference, l.nom, l.quantite, l.prix_unitaire, l.total "
+            "FROM ventes v JOIN ventes_lignes l ON l.vente = v.id WHERE v.date BETWEEN ? AND ? ORDER BY v.id, l.id",
+            (du.isoformat(), au.isoformat() + " 23:59:59")):
+        w.writerow([l[0], l[1], MODES.get(l[2], l[2]), "annulée" if l[3] == "annulee" else "", l[4], l[5], l[6],
+                    nombre_csv(l[7]), nombre_csv(l[8])])
+    return Response("﻿" + out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=journal_ventes_{du}_{au}.csv"})
+
+
+@app.get("/rapport/stock.csv")
+def rapport_stock():
+    out = io.StringIO()
+    w = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    w.writerow(["reference", "article", "categorie", "emplacement", "pieces", "prix_achat", "valeur_achat",
+                "prix_vente_tvac", "valeur_vente_tvac"])
+    fiches = {a["reference"]: a for a in db().execute("SELECT * FROM articles")}
+    total = 0
+    for (ref, empl), v in sorted(stock_actuel(inventaire_actif()["id"]).items(),
+                                 key=lambda x: (cle_naturelle(x[0][0]), cle_naturelle(x[0][1]))):
+        if v["stock"] <= 0:
+            continue
+        f = fiches.get(ref)
+        pa, pv = ((f["prix"] or 0), (f["prix_vente"] or 0)) if f else (0, 0)
+        total += v["stock"] * pa
+        w.writerow([ref, f["nom"] if f else "", f["categorie"] if f else "", empl, v["stock"], nombre_csv(pa),
+                    nombre_csv(v["stock"] * pa), nombre_csv(pv), nombre_csv(v["stock"] * pv)])
+    w.writerow(["", "TOTAL", "", "", "", "", nombre_csv(total), "", ""])
+    return Response("﻿" + out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=stock_valorise_{datetime.now():%Y-%m-%d}.csv"})
 
 
 @app.get("/")

@@ -314,6 +314,11 @@ def initialiser():
         c.execute("ALTER TABLE saisies ADD COLUMN par_palette INTEGER NOT NULL DEFAULT 0")
     if "par_palette" not in [r[1] for r in c.execute("PRAGMA table_info(articles)")]:
         c.execute("ALTER TABLE articles ADD COLUMN par_palette INTEGER NOT NULL DEFAULT 0")
+    # Taux de TVA par article (vide = taux par défaut des réglages) ; gardé sur chaque ligne de ticket
+    if "taux_tva" not in [r[1] for r in c.execute("PRAGMA table_info(articles)")]:
+        c.execute("ALTER TABLE articles ADD COLUMN taux_tva REAL")
+    if "taux_tva" not in [r[1] for r in c.execute("PRAGMA table_info(ventes_lignes)")]:
+        c.execute("ALTER TABLE ventes_lignes ADD COLUMN taux_tva REAL")
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -494,6 +499,27 @@ def chemin_logo():
 CHAMPS_SOCIETE = [("nom", "Nom de la société", "ex. Cliteur SRL"), ("adresse", "Adresse", "Rue, numéro\nCode postal Ville"),
                   ("tva", "N° de TVA / d'entreprise", "BE 0xxx.xxx.xxx"), ("telephone", "Téléphone", ""),
                   ("email", "E-mail", ""), ("site", "Site web", "www.cliteur.be"), ("iban", "IBAN", "BE.. .... .... ....")]
+
+
+TAUX_TVA_BELGES = [21, 12, 6, 0]
+TAUX_BELGES_FLOAT = [21.0, 12.0, 6.0, 0.0]
+
+
+def tva_defaut():
+    try:
+        return float(reglage("tva_defaut") or reglage("rapport_tva") or 21)
+    except ValueError:
+        return 21.0
+
+
+def taux_de(article, defaut=None):
+    """Taux de TVA d'un article (ou du défaut s'il n'en a pas)."""
+    t = article["taux_tva"] if article is not None and "taux_tva" in article.keys() else None
+    return t if t is not None else (tva_defaut() if defaut is None else defaut)
+
+
+def fmt_taux(t):
+    return f"{t:g}".replace(".", ",") + " %"
 
 
 def societe():
@@ -1222,7 +1248,10 @@ PAGE_ARTICLES = """
    <option value="prix_vente">Prix de vente</option><option value="prix">Prix d'achat</option>
    <option value="par_carton">Pièces par carton</option><option value="cartons_par_gros">Cartons par gros carton</option>
    <option value="par_palette">Colis par palette</option><option value="stock_min">Stock minimum</option>
+   <option value="taux_tva">Taux de TVA</option>
   </select>
+  <select name="valeur_taux_tva" class="lot-v" data-pour="taux_tva"><option value="">défaut ({{ fmt_taux(tva_defaut) }})</option>
+   {% for t in taux_belges %}<option value="{{ t|int }}">{{ t|int }} %</option>{% endfor %}</select>
   <select name="valeur_categorie" class="lot-v" data-pour="categorie"><option value="">(aucune)</option>
    {% for c in categories if c %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select>
   <select name="valeur_emplacement" class="lot-v" data-pour="emplacement"><option value="">(aucun)</option>
@@ -1243,7 +1272,7 @@ PAGE_ARTICLES = """
  </script>
  <table class="fixe"><tr><th><input type="checkbox" title="Tout cocher"
    onclick="document.querySelectorAll('input[name=refs]').forEach(function(c){c.checked=this.checked}.bind(this))"></th>
-  <th class="ed-cache">Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th>Conditionnement</th>
+  <th class="ed-cache">Photo</th><th>Référence</th><th>Nom</th><th>Catégorie</th><th class="n">Prix achat</th><th class="n">Prix vente</th><th class="n">TVA</th><th>Conditionnement</th>
   <th>Emplacement habituel</th><th class="ed-seul n">Stock min.</th><th class="ed-cache">Compté (inventaire en cours)</th></tr>
  {% for a in liste %}<tr><td><input type="checkbox" name="refs" value="{{ a.reference }}" form="selection"></td>
   <td class="ed-cache">{% if photos.get(a.reference) %}<img class="mini" src="{{ photos[a.reference] }}" loading="lazy">{% endif %}</td>
@@ -1257,6 +1286,10 @@ PAGE_ARTICLES = """
    <input class="ed num" data-ref="{{ a.reference }}" data-champ="prix" value="{{ ('%.4f'|format(a.prix)).rstrip('0').rstrip('.').replace('.', ',') if a.prix else '' }}" inputmode="decimal"></td>
   <td class="n"><span class="aff">{% if a.prix_vente %}<b>{{ euros(a.prix_vente) }}</b>{% else %}<span class="vide">—</span>{% endif %}</span>
    <input class="ed num" data-ref="{{ a.reference }}" data-champ="prix_vente" value="{{ ('%.2f'|format(a.prix_vente)).replace('.', ',') if a.prix_vente else '' }}" inputmode="decimal"></td>
+  <td class="n"><span class="aff {{ '' if a.taux_tva is not none else 'nom' }}">{{ fmt_taux(a.taux_tva if a.taux_tva is not none else tva_defaut) }}</span>
+   <select class="ed" data-ref="{{ a.reference }}" data-champ="taux_tva">
+    <option value="" {% if a.taux_tva is none %}selected{% endif %}>défaut ({{ fmt_taux(tva_defaut) }})</option>
+    {% for t in taux_belges %}<option value="{{ t|int }}" {% if a.taux_tva is not none and a.taux_tva == t %}selected{% endif %}>{{ t|int }} %</option>{% endfor %}</select></td>
   <td><span class="aff">{% if a.par_palette %}{{ a.par_palette }} {{ 'gros ctn' if a.cartons_par_gros else 'ctn' }}/pal. · {% endif %}{% if a.cartons_par_gros %}{{ a.cartons_par_gros }} ctn × {% endif %}{% if a.par_carton %}{{ a.par_carton }} pcs{% endif %}</span>
    <span class="ed cond"><label>pcs/ctn<input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric"></label>
     <label>ctn/gros<input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric"></label>
@@ -1267,7 +1300,7 @@ PAGE_ARTICLES = """
     {% if a.emplacement and a.emplacement not in emplacements %}<option value="{{ a.emplacement }}" selected>{{ a.emplacement }}</option>{% endif %}</select></td>
   <td class="ed-seul n"><input class="ed num petitnum" data-ref="{{ a.reference }}" data-champ="stock_min" value="{{ a.stock_min or '' }}" inputmode="numeric"></td>
   <td class="n ed-cache">{% if a.pieces is not none %}{{ a.pieces }} pcs{% else %}<span class="nom">pas encore</span>{% endif %}</td></tr>
- {% else %}<tr><td colspan="11">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
+ {% else %}<tr><td colspan="12">Aucun article{% if q or cat is not none %} pour ce filtre{% endif %}.</td></tr>{% endfor %}
  </table>
  <p class="nom">{{ liste|length }} article(s). Les fiches sont aussi créées automatiquement quand un téléphone envoie une saisie.
   <span class="ed-seul-inline">Mode modification : chaque case est enregistrée dès qu'on la quitte (vert = enregistré).
@@ -1328,7 +1361,7 @@ PAGE_ARTICLES = """
    // modification en lot
    const champ = document.getElementById('lot-champ');
    const majLot = () => document.querySelectorAll('.lot-v').forEach(v => {
-     const pour = v.dataset.pour; v.style.display = (pour === champ.value || (pour === 'autre' && !['categorie', 'emplacement'].includes(champ.value))) ? '' : 'none'; });
+     const pour = v.dataset.pour; v.style.display = (pour === champ.value || (pour === 'autre' && !['categorie', 'emplacement', 'taux_tva'].includes(champ.value))) ? '' : 'none'; });
    champ.addEventListener('change', majLot); majLot();
    document.getElementById('lot').addEventListener('submit', e => {
      const refs = [...document.querySelectorAll('input[name=refs]:checked')].map(c => c.value);
@@ -1360,6 +1393,12 @@ PAGE_ARTICLE = """
   </div>
   <label>Prix d'achat par pièce (€) — valorisation du stock</label><input name="prix" value="{{ prix_txt }}" inputmode="decimal" placeholder="0,00">
   <label>Prix de vente (€) — caisse</label><input name="prix_vente" value="{{ prix_vente_txt }}" inputmode="decimal" placeholder="0,00">
+  <label>Taux de TVA</label>
+  <select name="taux_tva" style="max-width:260px">
+   <option value="" {% if a.taux_tva is none %}selected{% endif %}>Par défaut ({{ fmt_taux(tva_defaut) }})</option>
+   {% for t in taux_belges %}<option value="{{ t|int }}" {% if a.taux_tva is not none and a.taux_tva == t %}selected{% endif %}>{{ t|int }} %</option>{% endfor %}
+   {% if a.taux_tva is not none and a.taux_tva not in taux_belges %}<option value="{{ a.taux_tva }}" selected>{{ fmt_taux(a.taux_tva) }}</option>{% endif %}
+  </select>
   <label>Pièces par carton</label><input name="par_carton" value="{{ a.par_carton or '' }}" inputmode="numeric">
   <label>Cartons par gros carton</label><input name="cartons_par_gros" value="{{ a.cartons_par_gros or '' }}" inputmode="numeric">
   <label>Colis par palette (gros cartons s'il y en a, sinon cartons)</label>
@@ -1509,12 +1548,13 @@ def articles():
     return render_template_string(
         entete("Articles", "articles") + PAGE_ARTICLES, liste=liste, cat=cat, q=q,
         categories=categories, euros=euros, message=request.args.get("ok"), emplacements=liste_emplacements(),
+        fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         photos={a["reference"]: u for a in liste if a["photo"] and (u := url_photo_article(a["photo"]))},
     )
 
 
 CHAMPS_MODIFIABLES = {"nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros", "par_palette",
-                      "stock_min", "emplacement"}
+                      "stock_min", "emplacement", "taux_tva"}
 
 
 def valeur_champ(champ, brut):
@@ -1528,6 +1568,13 @@ def valeur_champ(champ, brut):
         return brut, brut
     if champ == "emplacement":
         return brut[:60], brut[:60]
+    if champ == "taux_tva":  # vide = taux par défaut
+        if not brut:
+            return None, ""
+        v = float(brut.replace("%", "").replace(",", ".").strip())
+        if not 0 <= v <= 100:
+            raise ValueError("taux entre 0 et 100")
+        return v, f"{v:g}"
     if champ in ("prix", "prix_vente"):
         v = float(brut.replace("€", "").replace(" ", "").replace(",", ".") or 0)
         if v < 0:
@@ -1580,7 +1627,7 @@ def articles_modifier_lot():
     retour = chemin + ("?" + urllib.parse.urlencode(garder) if garder else "")
     if champ not in CHAMPS_MODIFIABLES or not refs:
         return redirect(retour)
-    brut = f.get("valeur_" + champ) if champ in ("categorie", "emplacement") else f.get("valeur")
+    brut = f.get("valeur_" + champ) if champ in ("categorie", "emplacement", "taux_tva") else f.get("valeur")
     try:
         valeur, _ = valeur_champ(champ, brut)
     except ValueError:
@@ -1612,6 +1659,9 @@ def article(ref):
             par_gros = int(f.get("cartons_par_gros") or 0)
             par_palette = int(f.get("par_palette") or 0)
             stock_min = int(f.get("stock_min") or 0)
+            taux_tva = float(f.get("taux_tva").replace(",", ".")) if (f.get("taux_tva") or "").strip() else None
+            if taux_tva is not None and not 0 <= taux_tva <= 100:
+                raise ValueError
             if prix < 0 or prix_vente < 0 or par_carton < 0 or par_gros < 0 or stock_min < 0 or par_palette < 0:
                 raise ValueError
         except ValueError:
@@ -1637,18 +1687,19 @@ def article(ref):
             if categorie:
                 db().execute("INSERT OR IGNORE INTO categories (nom) VALUES (?)", (categorie,))
             valeurs = ((f.get("nom") or "").strip()[:120], categorie, round(prix, 4), round(prix_vente, 2), par_carton,
-                       par_gros, (f.get("emplacement") or "").strip()[:60], code, stock_min, par_palette,
+                       par_gros, (f.get("emplacement") or "").strip()[:60], code, stock_min, par_palette, taux_tva,
                        int(time.time() * 1000))
             if ref:
                 db().execute(
                     "UPDATE articles SET nom = ?, categorie = ?, prix = ?, prix_vente = ?, par_carton = ?, "
-                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, stock_min = ?, par_palette = ?, modifie = ? "
-                    "WHERE reference = ?",
+                    "cartons_par_gros = ?, emplacement = ?, code_barre = ?, stock_min = ?, par_palette = ?, taux_tva = ?, "
+                    "modifie = ? WHERE reference = ?",
                     valeurs + (reference,))
             else:
                 db().execute(
                     "INSERT INTO articles (nom, categorie, prix, prix_vente, par_carton, cartons_par_gros, emplacement, "
-                    "code_barre, stock_min, par_palette, modifie, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "code_barre, stock_min, par_palette, taux_tva, modifie, reference) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     valeurs + (reference,))
             # Catégorie et prix : appliqués aux saisies de l'inventaire en cours (valorisation à jour)
             db().execute("UPDATE saisies SET categorie = ?, prix = ? WHERE reference = ? AND inventaire = ?",
@@ -1674,7 +1725,7 @@ def article(ref):
             return redirect(url_for("articles", ok=message))
     fiche = a or {"reference": "", "nom": "", "categorie": "", "prix": 0, "par_carton": 0,
                   "cartons_par_gros": 0, "emplacement": "", "code_barre": "", "photo": "", "prix_vente": 0,
-                  "stock_min": 0, "par_palette": 0}
+                  "stock_min": 0, "par_palette": 0, "taux_tva": None}
     if erreur:  # on réaffiche ce qui a été tapé
         fiche = dict(fiche)
         fiche.update({k: f.get(k, "") for k in ("nom", "categorie", "emplacement", "par_carton", "cartons_par_gros",
@@ -1690,6 +1741,7 @@ def article(ref):
     stock_ailleurs = any(v["stock"] != 0 for (r, e), v in stock_actuel(inv["id"]).items() if r == ref) if ref else False
     return render_template_string(
         entete(titre, "articles") + PAGE_ARTICLE, a=fiche, saisie=f, prix_txt=prix_txt, prix_vente_txt=prix_vente_txt,
+        fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         categories=categories, saisies=saisies, erreur=erreur, euros=euros, emplacements=liste_emplacements(),
         svg=ean13_svg(fiche["code_barre"] or "") if a else "", photo=url_photo_article(fiche["photo"]) if a else None,
         message=request.args.get("ok"),
@@ -2203,7 +2255,7 @@ def periode_rapport():
     return (du, au) if du <= au else (au, du)
 
 
-def donnees_rapport(du, au, tva):
+def donnees_rapport(du, au, tva=None):
     debut, fin = du.strftime("%Y-%m-%d"), au.strftime("%Y-%m-%d") + " 23:59:59"
     ventes = db().execute("SELECT * FROM ventes WHERE date BETWEEN ? AND ?", (debut, fin)).fetchall()
     ok = [v for v in ventes if v["statut"] != "annulee"]
@@ -2212,15 +2264,28 @@ def donnees_rapport(du, au, tva):
     lignes = db().execute(
         "SELECT l.*, v.date FROM ventes_lignes l JOIN ventes v ON v.id = l.vente "
         "WHERE v.statut != 'annulee' AND v.date BETWEEN ? AND ?", (debut, fin)).fetchall()
-    k = 1 + tva / 100
+    defaut = tva_defaut()
+    # taux de chaque ligne : celui enregistré au moment de la vente, sinon celui de l'article, sinon le défaut
+    def taux_ligne(l):
+        return l["taux_tva"] if l["taux_tva"] is not None else taux_de(fiches.get(l["reference"]), defaut)
+    lignes = [dict(l, taux=taux_ligne(l), htva=l["total"] / (1 + taux_ligne(l) / 100)) for l in lignes]
     ttc = sum(v["total"] for v in ok)
+    htva = sum(l["htva"] for l in lignes)
     cout = sum(l["quantite"] * ((fiches.get(l["reference"]) or {"prix": 0})["prix"] or 0) for l in lignes)
     sans_prix_achat = sorted({l["reference"] for l in lignes if not (fiches.get(l["reference"]) and fiches[l["reference"]]["prix"])})
-    r = {"ttc": ttc, "htva": ttc / k, "tva": ttc - ttc / k, "nb": len(ok), "panier": ttc / len(ok) if ok else 0,
+    r = {"ttc": ttc, "htva": htva, "tva": ttc - htva, "nb": len(ok), "panier": ttc / len(ok) if ok else 0,
          "pieces": sum(l["quantite"] for l in lignes), "cout": cout,
-         "marge": ttc / k - cout, "taux_marge": (ttc / k - cout) / (ttc / k) * 100 if ttc else 0,
+         "marge": htva - cout, "taux_marge": (htva - cout) / htva * 100 if htva else 0,
          "annulees_nb": len(annulees), "annulees_total": sum(v["total"] for v in annulees),
-         "sans_prix_achat": sans_prix_achat}
+         "sans_prix_achat": sans_prix_achat, "defaut": fmt_taux(defaut)}
+    # TVA par taux
+    taux = {}
+    for l in lignes:
+        e = taux.setdefault(l["taux"], {"ttc": 0, "htva": 0})
+        e["ttc"] += l["total"]
+        e["htva"] += l["htva"]
+    r["taux"] = [{"taux": fmt_taux(t), "ttc": e["ttc"], "htva": e["htva"], "tva": e["ttc"] - e["htva"]}
+                 for t, e in sorted(taux.items(), reverse=True)]
     # par mode de paiement
     modes = {}
     for v in ok:
@@ -2232,11 +2297,14 @@ def donnees_rapport(du, au, tva):
     mois = {}
     for v in ok:
         cle = v["date"][:7]
-        m = mois.setdefault(cle, {"nb": 0, "ttc": 0})
+        m = mois.setdefault(cle, {"nb": 0, "ttc": 0, "htva": 0})
         m["nb"] += 1
         m["ttc"] += v["total"]
+    for l in lignes:
+        if l["date"][:7] in mois:
+            mois[l["date"][:7]]["htva"] += l["htva"]
     maxi = max((m["ttc"] for m in mois.values()), default=0) or 1
-    r["mois"] = [{"libelle": f"{MOIS_FR[int(c[5:7]) - 1]} {c[:4]}", "nb": m["nb"], "ttc": m["ttc"], "htva": m["ttc"] / k,
+    r["mois"] = [{"libelle": f"{MOIS_FR[int(c[5:7]) - 1]} {c[:4]}", "nb": m["nb"], "ttc": m["ttc"], "htva": m["htva"],
                   "pct": m["ttc"] / maxi * 100} for c, m in sorted(mois.items())]
     # par catégorie et par article
     cats, arts = {}, {}
@@ -2246,13 +2314,13 @@ def donnees_rapport(du, au, tva):
         c_achat = l["quantite"] * ((f["prix"] if f else 0) or 0)
         for d, cle, extra in ((cats, cat, {}), (arts, l["reference"], {"nom": (f["nom"] if f else "") or l["nom"],
                                                                        "categorie": cat})):
-            e = d.setdefault(cle, {"pieces": 0, "ttc": 0, "cout": 0, **extra})
+            e = d.setdefault(cle, {"pieces": 0, "ttc": 0, "htva": 0, "cout": 0, **extra})
             e["pieces"] += l["quantite"]
             e["ttc"] += l["total"]
+            e["htva"] += l["htva"]
             e["cout"] += c_achat
     for d in (cats, arts):
         for e in d.values():
-            e["htva"] = e["ttc"] / k
             e["marge"] = e["htva"] - e["cout"]
             e["part"] = e["ttc"] / ttc * 100 if ttc else 0
     r["categories"] = sorted(({"nom": n, **e} for n, e in cats.items()), key=lambda x: -x["ttc"])
@@ -2331,10 +2399,9 @@ PAGE_RAPPORT = """
  <form class="rapport-form" method="get">
   <label>Du<input type="date" name="du" value="{{ du }}"></label>
   <label>Au<input type="date" name="au" value="{{ au }}"></label>
-  <label>TVA sur les ventes (%)<input name="tva" value="{{ tva_txt }}" style="width:80px" inputmode="decimal"></label>
   <button class="petit plein">Afficher</button>
   <div class="rapides">
-   {% for libelle, d1, d2 in raccourcis %}<a href="?du={{ d1 }}&au={{ d2 }}&tva={{ tva_txt }}">{{ libelle }}</a>{% endfor %}
+   {% for libelle, d1, d2 in raccourcis %}<a href="?du={{ d1 }}&au={{ d2 }}">{{ libelle }}</a>{% endfor %}
   </div>
   <span style="flex:1"></span>
   <button type="button" class="petit plein" onclick="window.print()">🖨 Imprimer / PDF</button>
@@ -2359,7 +2426,7 @@ PAGE_RAPPORT = """
 
   <div class="kpis">
    <div class="kpi"><span>Chiffre d'affaires TVAC</span><b>{{ euros(r.ttc) }}</b><small>{{ r.nb }} ticket(s)</small></div>
-   <div class="kpi"><span>Chiffre d'affaires HTVA</span><b>{{ euros(r.htva) }}</b><small>TVA {{ tva_txt }} % : {{ euros(r.tva) }}</small></div>
+   <div class="kpi"><span>Chiffre d'affaires HTVA</span><b>{{ euros(r.htva) }}</b><small>TVA : {{ euros(r.tva) }}</small></div>
    <div class="kpi"><span>Marge brute estimée</span><b>{{ euros(r.marge) }}</b><small>{{ '%.1f'|format(r.taux_marge) }} % du CA HTVA</small></div>
    <div class="kpi"><span>Valeur du stock</span><b>{{ euros(r.stock_valeur) }}</b><small>au prix d'achat · {{ r.stock_pieces }} pcs</small></div>
   </div>
@@ -2373,6 +2440,11 @@ PAGE_RAPPORT = """
   </table>
   <p class="soc">Panier moyen : <b>{{ euros(r.panier) }}</b> · {{ r.pieces }} pièce(s) vendue(s)
    {% if r.annulees_nb %} · {{ r.annulees_nb }} vente(s) annulée(s) pour {{ euros(r.annulees_total) }} (non comptées){% endif %}</p></div>
+
+  {% if r.taux %}<div class="bloc-r" style="margin-top:14px"><table><tr><th>Taux de TVA</th><th class="n">Base HTVA</th><th class="n">TVA</th><th class="n">Total TVAC</th></tr>
+   {% for t in r.taux %}<tr><td>{{ t.taux }}</td><td class="n">{{ euros(t.htva) }}</td><td class="n">{{ euros(t.tva) }}</td><td class="n">{{ euros(t.ttc) }}</td></tr>{% endfor %}
+   <tr class="total"><td>Total</td><td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.tva) }}</td><td class="n">{{ euros(r.ttc) }}</td></tr>
+  </table></div>{% endif %}
 
   {% if r.mois|length > 1 %}<h2>2. Évolution mensuelle</h2>
   <div class="bloc-r"><table><tr><th>Mois</th><th class="n">Tickets</th><th class="n">CA TVAC</th><th class="n">CA HTVA</th><th style="width:35%"></th></tr>
@@ -2419,7 +2491,8 @@ PAGE_RAPPORT = """
 
   <div class="note">
    <b>Méthode.</b> Chiffre d'affaires : tickets de caisse non annulés de la période (prix de vente TVA comprise).
-   HTVA et TVA calculés au taux unique de {{ tva_txt }} % (indicatif : à vérifier si plusieurs taux s'appliquent).
+   HTVA et TVA calculés ligne par ligne avec le taux de TVA de chaque article (enregistré au moment de la vente) ;
+   articles sans taux : taux par défaut de {{ r.defaut }}.
    Coût d'achat et marge : pièces vendues × prix d'achat actuel de la fiche article. Stock : dernier comptage
    d'inventaire ± ventes et transferts enregistrés depuis, valorisé au prix d'achat de la fiche, à la date d'établissement du rapport.
    Les ventes hors caisse (factures, ventes en gros) ne sont pas incluses.
@@ -2431,23 +2504,16 @@ PAGE_RAPPORT = """
 @app.get("/rapport")
 def rapport():
     du, au = periode_rapport()
-    try:
-        tva = float((request.args.get("tva") or reglage("rapport_tva") or "21").replace(",", "."))
-    except ValueError:
-        tva = 21.0
-    if request.args.get("tva"):
-        ecrire_reglage("rapport_tva", str(tva))
-    r = donnees_rapport(du, au, tva)
+    r = donnees_rapport(du, au)
     j = datetime.now().date()
     premier_mois = j.replace(day=1)
     mois_dernier_fin = premier_mois - timedelta(days=1)
     raccourcis = [("Ce mois", premier_mois, j), ("Mois dernier", mois_dernier_fin.replace(day=1), mois_dernier_fin),
                   ("Cette année", j.replace(month=1, day=1), j),
                   ("Année dernière", j.replace(year=j.year - 1, month=1, day=1), j.replace(year=j.year - 1, month=12, day=31))]
-    tva_txt = f"{tva:g}".replace(".", ",")
     return render_template_string(
         entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, onglet="gestion", du=du.isoformat(), au=au.isoformat(),
-        du_fr=du.strftime("%d/%m/%Y"), au_fr=au.strftime("%d/%m/%Y"), tva_txt=tva_txt,
+        du_fr=du.strftime("%d/%m/%Y"), au_fr=au.strftime("%d/%m/%Y"),
         genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
         raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
         logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
@@ -2638,13 +2704,17 @@ def rapport_journal():
     du, au = periode_rapport()
     out = io.StringIO()
     w = csv.writer(out, delimiter=";", lineterminator="\r\n")
-    w.writerow(["ticket", "date", "paiement", "statut", "reference", "article", "quantite", "prix_unitaire_tvac", "total_tvac"])
+    w.writerow(["ticket", "date", "paiement", "statut", "reference", "article", "quantite", "prix_unitaire_tvac",
+                "total_tvac", "taux_tva", "total_htva", "tva"])
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, taux_tva FROM articles")}
     for l in db().execute(
-            "SELECT v.id, v.date, v.paiement, v.statut, l.reference, l.nom, l.quantite, l.prix_unitaire, l.total "
+            "SELECT v.id, v.date, v.paiement, v.statut, l.reference, l.nom, l.quantite, l.prix_unitaire, l.total, l.taux_tva "
             "FROM ventes v JOIN ventes_lignes l ON l.vente = v.id WHERE v.date BETWEEN ? AND ? ORDER BY v.id, l.id",
             (du.isoformat(), au.isoformat() + " 23:59:59")):
+        t = l[9] if l[9] is not None else taux_de(fiches.get(l[4]))
+        h = l[8] / (1 + t / 100)
         w.writerow([l[0], l[1], MODES.get(l[2], l[2]), "annulée" if l[3] == "annulee" else "", l[4], l[5], l[6],
-                    nombre_csv(l[7]), nombre_csv(l[8])])
+                    nombre_csv(l[7]), nombre_csv(l[8]), f"{t:g}".replace(".", ","), nombre_csv(h), nombre_csv(l[8] - h)])
     return Response("﻿" + out.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=journal_ventes_{du}_{au}.csv"})
 
@@ -3181,8 +3251,11 @@ def caisse_vente():
     cur = db().execute("INSERT INTO ventes (date, total, paiement, recu, rendu) VALUES (?, ?, ?, ?, ?)",
                        (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), total, paiement, recu, rendu))
     vid = cur.lastrowid
-    db().executemany("INSERT INTO ventes_lignes (vente, reference, nom, quantite, prix_unitaire, total) "
-                     "VALUES (?, ?, ?, ?, ?, ?)", [(vid,) + l for l in lignes])
+    defaut = tva_defaut()
+    taux = {a["reference"]: taux_de(a, defaut) for a in db().execute(
+        f"SELECT reference, taux_tva FROM articles WHERE reference IN ({','.join('?' * len(lignes))})", [l[0] for l in lignes])}
+    db().executemany("INSERT INTO ventes_lignes (vente, reference, nom, quantite, prix_unitaire, total, taux_tva) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)", [(vid,) + l + (taux.get(l[0], defaut),) for l in lignes])
     # Stock : les pièces vendues sortent de l'emplacement de la caisse
     inv, empl, maintenant = inventaire_actif()["id"], reglage("emplacement_caisse"), datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     db().executemany("INSERT INTO mouvements (date, inventaire, reference, emplacement, quantite, type, vente) "
@@ -3302,6 +3375,9 @@ PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><tit
  <table><tr class="total"><td>TOTAL</td><td class="n">{{ euros(v.total) }}</td></tr>
   <tr><td>{{ modes[v.paiement] }}</td><td class="n">{{ euros(v.recu if v.recu is not none else v.total) }}</td></tr>
   {% if v.rendu %}<tr><td>Rendu</td><td class="n">{{ euros(v.rendu) }}</td></tr>{% endif %}</table>
+ {% if recap_tva %}<div class="sep"></div>
+ <table class="petit"><tr><td>Taux TVA</td><td class="n">HTVA</td><td class="n">TVA</td></tr>
+  {% for r in recap_tva %}<tr><td>{{ r.taux }}</td><td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.tva) }}</td></tr>{% endfor %}</table>{% endif %}
  <div class="sep"></div>
  <p class="centre">Merci de votre visite !</p>
  <p class="centre petit">Ce ticket n'est pas une facture.</p>
@@ -3317,7 +3393,15 @@ def caisse_ticket(vid):
         return "Ticket introuvable", 404
     lignes = db().execute("SELECT * FROM ventes_lignes WHERE vente = ? ORDER BY id", (vid,)).fetchall()
     f = chemin_logo()
-    return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES, soc=societe(),
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, taux_tva FROM articles")}
+    recap = {}
+    for l in lignes:
+        t = l["taux_tva"] if l["taux_tva"] is not None else taux_de(fiches.get(l["reference"]))
+        r = recap.setdefault(t, {"ttc": 0})
+        r["ttc"] += l["total"]
+    recap_tva = [{"taux": fmt_taux(t), "htva": r["ttc"] / (1 + t / 100), "tva": r["ttc"] - r["ttc"] / (1 + t / 100)}
+                 for t, r in sorted(recap.items(), reverse=True)]
+    return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES, soc=societe(), recap_tva=recap_tva,
                                   logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
                                   imprimer=request.args.get("imprimer"))
 
@@ -3775,7 +3859,7 @@ PAGE_MAINTENANCE = """
    <h3>📋 Articles : importer / exporter</h3>
    <p class="nom">Fichier CSV (Excel : « CSV séparateur point-virgule »). Colonnes reconnues :
     <b>reference</b> (obligatoire), nom, categorie, prix (achat), prix_vente, par_carton, cartons_par_gros,
-    emplacement, code_barre, stock_min, par_palette.
+    emplacement, code_barre, stock_min, par_palette, taux_tva (21, 12, 6, 0 ; vide = taux par défaut).
     Une case vide ne modifie pas la fiche existante.</p>
    <form method="post" action="/maintenance/import" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="fichier" accept=".csv,.txt,text/csv" required>
@@ -3792,7 +3876,7 @@ PAGE_MAINTENANCE = """
     {{ nb_emplacements }} emplacement(s) défini(s)</div>
    <a class="gros" style="display:inline-block;text-decoration:none;margin-top:4px" href="/emplacements">⚙ Configurer les emplacements</a>
   </div>
-  <div class="carte-maint" id="caisse" data-resume="Magasin : {{ empl_caisse or 'non défini' }}">
+  <div class="carte-maint" id="caisse" data-resume="Magasin : {{ empl_caisse or 'non défini' }} · TVA par défaut {{ fmt_taux(tva_defaut) }}">
    <h3>🛒 Caisse</h3>
    <p class="nom">Emplacement où se trouve la caisse : chaque vente retire les pièces vendues du stock de cet
     emplacement (et une vente annulée les remet).</p>
@@ -3802,6 +3886,12 @@ PAGE_MAINTENANCE = """
      {% for e in emplacements %}<option value="{{ e }}" {% if e == empl_caisse %}selected{% endif %}>{{ e }}</option>{% endfor %}
      {% if empl_caisse and empl_caisse not in emplacements %}<option value="{{ empl_caisse }}" selected>{{ empl_caisse }}</option>{% endif %}
     </select>
+    <button class="petit plein">Enregistrer</button>
+   </form>
+   <p class="nom" style="margin-top:16px">Taux de TVA par défaut : utilisé pour les articles sans taux propre
+    (le taux se règle par article dans <a class="lien" href="/articles">Articles</a>).</p>
+   <form method="post" action="/maintenance/tva" class="ligne-cat">
+    <select name="tva">{% for t in taux_belges %}<option value="{{ t|int }}" {% if tva_defaut == t %}selected{% endif %}>{{ t|int }} %</option>{% endfor %}</select>
     <button class="petit plein">Enregistrer</button>
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
@@ -3974,6 +4064,7 @@ def maintenance():
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
         infos=infos_serveur(), cle=etat_cle(), soc=societe(), champs_societe=CHAMPS_SOCIETE,
+        fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
@@ -4528,6 +4619,17 @@ def maintenance_societe():
     return redirect(url_for("maintenance", ok="Coordonnées de la société enregistrées ✓") + "#societe")
 
 
+@app.post("/maintenance/tva")
+def maintenance_tva():
+    try:
+        t = float(request.form.get("tva", "21").replace(",", "."))
+        assert 0 <= t <= 100
+    except (ValueError, AssertionError):
+        return redirect(url_for("maintenance", err="Taux de TVA invalide.") + "#caisse")
+    ecrire_reglage("tva_defaut", f"{t:g}")
+    return redirect(url_for("maintenance", ok=f"Taux de TVA par défaut : {fmt_taux(t)} ✓") + "#caisse")
+
+
 @app.post("/maintenance/caisse")
 def maintenance_caisse():
     empl = (request.form.get("emplacement") or "").strip()[:60]
@@ -4581,7 +4683,7 @@ def logo_supprimer():
 
 
 COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",
-                     "emplacement", "code_barre", "stock_min", "par_palette"]
+                     "emplacement", "code_barre", "stock_min", "par_palette", "taux_tva"]
 SYNONYMES = {
     "reference": "reference", "ref": "reference", "code": "reference", "article": "reference",
     "nom": "nom", "designation": "nom", "libelle": "nom", "description": "nom",
@@ -4598,6 +4700,7 @@ SYNONYMES = {
     "seuil": "stock_min", "seuil_alerte": "stock_min",
     "par_palette": "par_palette", "palette": "par_palette", "colis_par_palette": "par_palette",
     "cartons_par_palette": "par_palette",
+    "taux_tva": "taux_tva", "tva": "taux_tva", "taux_de_tva": "taux_tva", "vat": "taux_tva", "tva_%": "taux_tva",
 }
 
 
@@ -4614,7 +4717,8 @@ def exporter_articles():
     for a in db().execute("SELECT * FROM articles ORDER BY categorie = '', categorie, reference"):
         w.writerow([a["reference"], a["nom"], a["categorie"], nombre_csv(a["prix"]) if a["prix"] else "",
                     nombre_csv(a["prix_vente"]) if a["prix_vente"] else "", a["par_carton"] or "", a["cartons_par_gros"] or "",
-                    a["emplacement"], a["code_barre"], a["stock_min"] or "", a["par_palette"] or ""])
+                    a["emplacement"], a["code_barre"], a["stock_min"] or "", a["par_palette"] or "",
+                    f"{a['taux_tva']:g}".replace(".", ",") if a["taux_tva"] is not None else ""])
     return Response("\ufeff" + sortie.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="articles_{datetime.now():%Y%m%d}.csv"'})
 
@@ -4663,6 +4767,10 @@ def importer_articles():
                     if not chiffres:
                         raise ValueError
                     v[cle] = int(chiffres.group())
+            if "taux_tva" in v:  # « 21 », « 21% », « 6,0 »
+                v["taux_tva"] = float(v["taux_tva"].replace("%", "").replace(",", ".").strip())
+                if not 0 <= v["taux_tva"] <= 100:
+                    raise ValueError
         except ValueError:
             erreurs.append(f"ligne {num} ({ref})")
             continue

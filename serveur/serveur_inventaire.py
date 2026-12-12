@@ -823,6 +823,8 @@ PAGE = """<!doctype html>
  .jauge{display:inline-block;width:120px;height:9px;border-radius:9px;background:#e6ebf2;vertical-align:middle;margin-right:8px;overflow:hidden}
  .jauge span{display:block;height:100%;background:var(--bleu);border-radius:9px}
  .bloc-cle{margin-top:14px;padding:12px 14px;background:#f6f8fb;border-radius:10px;display:flex;flex-direction:column;gap:4px}
+ .soc-grille{display:grid;grid-template-columns:minmax(220px,1fr) minmax(260px,1.4fr);gap:28px;align-items:start}
+ @media (max-width:760px){.soc-grille{grid-template-columns:1fr}}
  .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
  .carte-maint pre.code{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-size:12.5px;
    white-space:pre-wrap;word-break:break-all;margin:8px 0}
@@ -3743,19 +3745,12 @@ PAGE_MAINTENANCE = """
    </table>
    <p><a class="petit" style="text-decoration:none" href="/maintenance#serveur">↻ Actualiser</a></p>
   </div>
-  <div class="carte-maint" id="societe" data-resume="{{ soc.nom or 'À compléter' }}">
-   <h3>🏢 Société</h3>
-   <p class="nom">Coordonnées reprises en en-tête des rapports (gestion, inventaire) et sur les tickets de caisse.</p>
-   <form method="post" action="/maintenance/societe" class="pile" style="max-width:520px">
-    {% for cle, libelle, exemple in champs_societe %}<label class="lib">{{ libelle }}</label>
-    {% if cle == 'adresse' %}<textarea name="{{ cle }}" rows="2" placeholder="{{ exemple }}" style="font:inherit;padding:9px 12px;border:1px solid #c9d6e8;border-radius:8px">{{ soc[cle] }}</textarea>
-    {% else %}<input name="{{ cle }}" value="{{ soc[cle] }}" placeholder="{{ exemple }}" style="padding:9px 12px">{% endif %}{% endfor %}
-    <button class="petit plein">💾 Enregistrer</button>
-   </form>
-  </div>
-  <div class="carte-maint" id="logo" data-resume="{{ 'Logo en place' if logo else 'Aucun logo' }}">
-   <h3>🖼️ Logo</h3>
-   <p class="nom">Affiché en haut à droite de toutes les pages. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
+  <div class="carte-maint" id="societe" data-resume="{{ soc.nom or 'Coordonnées à compléter' }} · {{ 'logo ✓' if logo else 'pas de logo' }}">
+   <h3>🏢 Société et logo</h3>
+   <div class="soc-grille">
+   <div>
+   <p class="lib" style="margin:0 0 6px">Logo</p>
+   <p class="nom">Affiché en haut à droite de toutes les pages, sur les rapports et les tickets. PNG, JPG, GIF, WebP ou SVG, 2 Mo maximum.</p>
    <div class="apercu">{% if logo %}<img src="{{ logo }}" alt="Logo actuel">{% else %}Aucun logo{% endif %}</div>
    <form method="post" action="/maintenance/logo" enctype="multipart/form-data" class="ligne-cat">
     <input type="file" name="logo" accept=".png,.jpg,.jpeg,.gif,.webp,.svg,image/*" required>
@@ -3763,6 +3758,18 @@ PAGE_MAINTENANCE = """
    </form>
    {% if logo %}<form method="post" action="/maintenance/logo/supprimer" style="margin-top:8px"
          onsubmit="return confirm('Retirer le logo ?');"><button class="petit rouge">Retirer le logo</button></form>{% endif %}
+   </div>
+   <div>
+   <p class="lib" style="margin:0 0 6px">Coordonnées</p>
+   <p class="nom">Reprises en en-tête des rapports (gestion, inventaire) et sur les tickets de caisse.</p>
+   <form method="post" action="/maintenance/societe" class="pile" style="max-width:520px">
+    {% for cle, libelle, exemple in champs_societe %}<label class="lib">{{ libelle }}</label>
+    {% if cle == 'adresse' %}<textarea name="{{ cle }}" rows="2" placeholder="{{ exemple }}" style="font:inherit;padding:9px 12px;border:1px solid #c9d6e8;border-radius:8px">{{ soc[cle] }}</textarea>
+    {% else %}<input name="{{ cle }}" value="{{ soc[cle] }}" placeholder="{{ exemple }}" style="padding:9px 12px">{% endif %}{% endfor %}
+    <button class="petit plein">💾 Enregistrer</button>
+   </form>
+   </div>
+   </div>
   </div>
   <div class="carte-maint" id="articles-csv" data-resume="{{ nb_articles }} article(s) · fichier CSV / Excel">
    <h3>📋 Articles : importer / exporter</h3>
@@ -4562,7 +4569,7 @@ def logo_envoyer():
             os.remove(os.path.join(DONNEES, nom))
     with open(os.path.join(DONNEES, f"logo.{ext}"), "wb") as f:
         f.write(donnees)
-    return redirect(url_for("maintenance", ok="Logo enregistré ✓"))
+    return redirect(url_for("maintenance", ok="Logo enregistré ✓") + "#societe")
 
 
 @app.post("/maintenance/logo/supprimer")
@@ -4570,7 +4577,7 @@ def logo_supprimer():
     f = chemin_logo()
     if f:
         os.remove(f)
-    return redirect(url_for("maintenance", ok="Logo retiré ✓"))
+    return redirect(url_for("maintenance", ok="Logo retiré ✓") + "#societe")
 
 
 COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",

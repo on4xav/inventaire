@@ -3030,6 +3030,7 @@ PAGE_CAISSE = """
    <input id="scan" class="recherche" placeholder="🔍 N° d'article, code-barres ou nom… (3*06885 = 3 pièces)" autocomplete="off" autofocus>
    <button class="petit" id="bascule-pave" title="Pavé numérique">🔢</button>
    <button class="petit" id="ouvrir-transfert" title="Transférer du stock vers le magasin" style="font-size:16px">🔁 Transfert</button>
+   <button class="petit" id="plein-ecran" title="Plein écran (Échap pour quitter)" style="font-size:16px">⛶ Plein écran</button>
   </div>
   <div id="pave" class="pave">
    <div class="pave-touches">
@@ -3313,6 +3314,25 @@ $('pave').addEventListener('click', e => {
   dessinerGrille();
 });
 try { if (localStorage.getItem('pave') === 'cache') $('pave').classList.add('cache'); } catch (e) {}
+
+// ---- plein écran : la caisse occupe tout l'écran (menu du site masqué) ; Échap ou le bouton pour revenir
+const enPleinEcran = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+$('plein-ecran').addEventListener('click', async () => {
+  const d = document.documentElement;
+  try {
+    if (enPleinEcran()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    else await (d.requestFullscreen || d.webkitRequestFullscreen).call(d);
+  } catch (e) { message('Plein écran refusé par le navigateur (touche F11 sur un PC).', false); }
+  $('scan').focus();
+});
+function majPleinEcran() {
+  const plein = enPleinEcran();
+  document.body.classList.toggle('pos-plein', plein);
+  $('plein-ecran').textContent = plein ? '✕ Quitter le plein écran' : '⛶ Plein écran';
+}
+document.addEventListener('fullscreenchange', majPleinEcran);
+document.addEventListener('webkitfullscreenchange', majPleinEcran);
+if (!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) $('plein-ecran').hidden = true;
 $('bascule-pave').addEventListener('click', () => {
   $('pave').classList.toggle('cache');
   try { localStorage.setItem('pave', $('pave').classList.contains('cache') ? 'cache' : 'visible'); } catch (e) {}
@@ -3447,6 +3467,10 @@ STYLE_CAISSE = """<style>
  @media(max-width:900px){.pos{grid-template-columns:1fr}}
  .pos-articles{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:14px}
  .pos-haut{display:flex;gap:8px}
+ body.pos-plein header{display:none}
+ body.pos-plein main{padding-top:10px;padding-bottom:10px;max-width:none}
+ body.pos-plein .pos-grille{max-height:calc(100vh - 190px)}
+ body.pos-plein .pos-ticket{max-height:calc(100vh - 24px)}
  .pos-haut input{flex:1;font-size:18px;padding:12px 14px;min-width:0}
  .pos-haut .petit{font-size:22px;padding:4px 14px}
  .pave{display:flex;gap:16px;align-items:center;margin-top:10px;flex-wrap:wrap}

@@ -9,7 +9,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-data class Recomptage(val id: Int, val reference: String, val emplacement: String, val demande: String, val motif: String)
+data class Recomptage(val id: Int, val reference: String, val emplacement: String, val demande: String, val motif: String,
+                      val site: String = "")   // magasin / depot (envoyé par le serveur)
 
 data class Entree(
     val date: String,
@@ -486,7 +487,7 @@ class InventaireStore(private val dossier: File) {
     @Synchronized
     fun enregistrerRecomptages(liste: List<Recomptage>) {
         fichierRecomptages.writeText(liste.joinToString("") {
-            listOf(it.id.toString(), it.reference, it.emplacement, it.demande, it.motif).joinToString(";") { c -> champ(c) } + "\n"
+            listOf(it.id.toString(), it.reference, it.emplacement, it.demande, it.motif, it.site).joinToString(";") { c -> champ(c) } + "\n"
         }, Charsets.UTF_8)
         // un recomptage fait ici ne reste « fait » que tant que le serveur ne l'a pas encore clôturé
         val ouverts = liste.map { it.id.toString() }.toSet()
@@ -500,7 +501,8 @@ class InventaireStore(private val dossier: File) {
         return lireLignes(fichierRecomptages).mapNotNull { l ->
             val c = decouper(l)
             val id = c.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
-            Recomptage(id, c.getOrNull(1).orEmpty(), c.getOrNull(2).orEmpty(), c.getOrNull(3).orEmpty(), c.getOrNull(4).orEmpty())
+            Recomptage(id, c.getOrNull(1).orEmpty(), c.getOrNull(2).orEmpty(), c.getOrNull(3).orEmpty(), c.getOrNull(4).orEmpty(),
+                c.getOrNull(5).orEmpty())
         }.filter { it.id.toString() !in faits }
     }
 

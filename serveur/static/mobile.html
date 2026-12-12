@@ -247,12 +247,15 @@ function majAccueil() {
   const rc = recomptagesAFaire();
   $("btn-recomptages").classList.toggle("cache", !rc.length);
   $("nb-recomptages").textContent = rc.length + " demande(s) du serveur";
+  const ail = recomptagesAilleurs();
+  if (ail > 0 && enligne) $("etat-inv").textContent += ` · ⚠ ${ail} à recompter au ${site === "magasin" ? "dépôt" : "magasin"}`;
   $("nb-mes-saisies").textContent = mesSaisies.length + " saisie(s)" + (enAttente.length ? ` · ${enAttente.length} pas encore envoyée(s)` : "");
   $("etat-synchro").textContent = enAttente.length ? `${enAttente.length} saisie(s) en attente d'envoi` : (enligne ? "Tout est envoyé ✓" : "Hors ligne");
   $("nom-appareil").textContent = appareil;
 }
 const recomptagesAFaire = () => (D.recomptages || []).filter(r => !faitsRecomptage.includes(r.id)
-  && (!site || !siteDe(r.emplacement) || siteDe(r.emplacement) === site));
+  && (!site || !(r.site || siteDe(r.emplacement)) || (r.site || siteDe(r.emplacement)) === site));
+const recomptagesAilleurs = () => site ? (D.recomptages || []).filter(r => !faitsRecomptage.includes(r.id)).length - recomptagesAFaire().length : 0;
 
 // ---------------------------------------------------------------- site (magasin / dépôt)
 function choisirSite(ensuite) {

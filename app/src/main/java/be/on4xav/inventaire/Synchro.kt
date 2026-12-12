@@ -210,7 +210,7 @@ class Synchro(
             json.optJSONArray("recomptages")?.let { r ->
                 store.enregistrerRecomptages((0 until r.length()).map { r.getJSONObject(it) }.map {
                     Recomptage(it.optInt("id"), it.optString("reference"), it.optString("emplacement"),
-                        it.optString("demande"), it.optString("motif"))
+                        it.optString("demande"), it.optString("motif"), it.optString("site"))
                 })
             }
             json.optJSONArray("emplacements")?.let { e ->

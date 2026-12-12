@@ -695,7 +695,8 @@ def api_articles():
     return jsonify(version=version, articles=[dict(r) for r in lignes], supprimes=supprimes,
                    categories=liste_categories(),
                    recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
-                                 "demande": r["demande"], "motif": r["motif"]} for r in recomptages_ouverts()],
+                                 "demande": r["demande"], "motif": r["motif"],
+                                 "site": site_de(r["emplacement"], reglage("emplacement_caisse"))} for r in recomptages_ouverts()],
                    emplacements=liste_emplacements(), sites=sites_emplacements(), renommages=renommages)
 
 
@@ -2305,7 +2306,8 @@ def api_mobile():
         inventaire=inv["nom"], inventaire_id=inv["id"], articles=articles, emplacements=liste_emplacements(),
         sites=sites_emplacements(), categories=liste_categories(), comptes=comptes,
         recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
-                      "motif": r["motif"]} for r in recomptages_ouverts()],
+                      "motif": r["motif"], "site": site_de(r["emplacement"], reglage("emplacement_caisse"))}
+                     for r in recomptages_ouverts()],
     )
 
 # ---------------------------------------------------------------- rapport pour le comptable

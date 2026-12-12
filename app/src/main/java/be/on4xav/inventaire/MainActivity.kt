@@ -335,6 +335,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Le recomptage est-il à faire sur le site choisi ? (site envoyé par le serveur, sinon celui de l'emplacement) */
+    private fun recomptageIci(r: Recomptage): Boolean {
+        val s = siteCourant ?: return true
+        val site = r.site.ifEmpty { store.siteDe(r.emplacement).orEmpty() }
+        return site.isEmpty() || site == s
+    }
+
     private fun majSite() {
         b.accueilTitre.text = avecSite("Inventaire", 0.6f)
         b.titreEtape.text = avecSite(when (etape) { 1 -> "① Emplacement"; 2 -> "② Article"; else -> "③ Quantité" })
@@ -1133,7 +1140,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Recomptages demandés par le serveur ----------
 
     private fun choisirRecomptage() {
-        val liste = store.recomptagesAFaire().filter { duSite(it.emplacement) }
+        val liste = store.recomptagesAFaire().filter { recomptageIci(it) }
         if (liste.isEmpty()) { rafraichirListe(); return }
         val lignes = liste.map { r ->
             val nom = store.fiche(r.reference)?.nom?.takeIf { it.isNotEmpty() }?.let { " — $it" } ?: ""
@@ -1387,7 +1394,11 @@ class MainActivity : AppCompatActivity() {
         b.btnListe.text = "Liste (${affichees.size})"
         b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().count { duSite(it) }} emplacement(s) ici · " +
             "${store.fiches().size} article(s) connu(s)"
-        val aRecompter = store.recomptagesAFaire().count { duSite(it.emplacement) }
+        val tousRc = store.recomptagesAFaire()
+        val aRecompter = tousRc.count { recomptageIci(it) }
+        val ailleurs = tousRc.size - aRecompter
+        if (ailleurs > 0 && siteCourant != null) b.accueilInfo.append("\n⚠ $ailleurs autre(s) à recompter au " +
+            (if (siteCourant == "magasin") "dépôt" else "magasin"))
         b.btnAccueilRecomptages.visibility = if (aRecompter > 0) View.VISIBLE else View.GONE
         b.btnAccueilRecomptages.text = "⚠   À recompter ($aRecompter)"
         b.accueilVersion.text = "v$version — $ligneSynchro"

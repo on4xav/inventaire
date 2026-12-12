@@ -3179,7 +3179,9 @@ function dessinerGrille() {
     + ' » : choisissez cette catégorie sur la fiche des articles (page Articles).' : '') + '</p>';
   const liste = ARTICLES.filter(a => (categorie === null || categorie === '*' || (categorie === '⚠' ? enAlerte(a) : (a.categorie || '') === categorie)) &&
      (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
-  $('grille').innerHTML = (gererFavoris ? '<div class="pos-titre aide">★ Touchez l’étoile d’un article pour l’épingler en favori (ou le retirer). Les autres favoris sont les plus vendus.</div>' : '')
+  $('grille').innerHTML = (categorie === '⚠' && ARTICLES.some(stockBas) ? '<div class="pos-titre aide">📉 Articles sous leur stock minimum au magasin '
+      + '<button type="button" class="petit" onclick="reapproImprimer(this)" style="margin-left:10px">🖨 Imprimer le ticket des manquants</button></div>' : '')
+    + (gererFavoris ? '<div class="pos-titre aide">★ Touchez l’étoile d’un article pour l’épingler en favori (ou le retirer). Les autres favoris sont les plus vendus.</div>' : '')
     + (liste.slice(0, 240).map(a => tuileArticle(a)).join('') || vide);
 }
 
@@ -3406,7 +3408,9 @@ $('valider').addEventListener('click', async () => {
     $('fin-alertes').innerHTML = (d.alertes || []).map(al => al.genre === 'negatif'
       ? `<div class="al rouge">⚠ <b>${al.reference}</b> ${al.nom || ''} : stock négatif (${al.stock}) au magasin.
          <br>Un nouveau comptage est demandé (il apparaît sur le téléphone).</div>`
-      : `<div class="al">📉 <b>${al.reference}</b> ${al.nom || ''} : plus que ${al.stock} pièce(s) au magasin (minimum ${al.stock_min}).</div>`).join('');
+      : `<div class="al">📉 <b>${al.reference}</b> ${al.nom || ''} : plus que ${al.stock} pièce(s) au magasin (minimum ${al.stock_min}).</div>`).join('')
+      + ((d.alertes || []).some(al => al.genre !== 'negatif')
+         ? '<button type="button" class="petit" onclick="reapproImprimer(this)" style="margin-top:6px">🖨 Imprimer le ticket des manquants</button>' : '');
     $('imprimer').textContent = IMPR.mode !== 'navigateur' && IMPR.auto ? '🖨 Réimprimer le ticket' : '🖨 Imprimer le ticket';
     apresVente(d.id, mode);                             // ticket et tiroir (imprimante tickets / tiroir-caisse)
     panier = []; dessinerTicket(); dessinerCats();
@@ -3671,6 +3675,8 @@ def caisse():
                          "stock": stock.get(a["reference"]), "stock_min": a["stock_min"] or 0,
                          "recompter": a["reference"] in a_recompter})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
+    i = html.rfind("</body>")
+    html = html[:i] + SCRIPT_REAPPRO + html[i:]
     return render_template_string(html, articles=articles, emplacement=emplacement, categories=liste_categories(),
                                   favoris=favoris_caisse({a["reference"] for a in articles}),
                                   impression=config_impression_caisse())
@@ -4186,6 +4192,121 @@ def pont_caisse_fichier(nom):
                     headers={"Content-Disposition": f"attachment; filename={nom}"})
 
 
+# ---- liste des manquants (ticket de réapprovisionnement du magasin)
+SCRIPT_REAPPRO = """<script>
+const IMPR_REAPPRO = {{ impression|tojson }};
+async function reapproImprimer(bouton) {
+  const c = IMPR_REAPPRO, avant = bouton ? bouton.textContent : '';
+  try {
+    if (c.mode === 'pont') {
+      const d = await (await fetch('/caisse/reappro/escpos')).json(); if (!d.ok) throw new Error(d.erreur);
+      let r;
+      try { r = await fetch(c.pont + '/imprimer', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                 body: JSON.stringify({cible: c.cible, data: d.data})}); }
+      catch (e) { throw new Error('pont d’impression injoignable sur ce PC'); }
+      const x = await r.json(); if (!x.ok) throw new Error(x.erreur);
+    } else if (c.mode === 'reseau') {
+      const x = await (await fetch('/caisse/reappro/imprimer', {method: 'POST'})).json(); if (!x.ok) throw new Error(x.erreur);
+    } else { window.open('/caisse/reappro?imprimer=1', '_blank'); return; }
+    if (bouton) { bouton.textContent = '✔ Liste imprimée'; setTimeout(() => { bouton.textContent = avant; }, 2500); }
+  } catch (e) { alert('Liste non imprimée : ' + e.message); }
+}
+</script>"""
+
+
+def liste_reappro():
+    """Articles du magasin au minimum ou en dessous, avec la quantité à apporter et où la prendre."""
+    magasin = reglage("emplacement_caisse")
+    stocks = stock_actuel(inventaire_actif()["id"])
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, nom, stock_min FROM articles")}
+    bas = articles_stock_bas(stocks, magasin, fiches)
+    for b in bas:
+        b["apporter"] = max(1, b["stock_min"] - b["stock"] + 1)
+        # d'abord les emplacements du dépôt, les plus garnis en premier
+        b["ailleurs"].sort(key=lambda x: (site_de(x[0], magasin) == "magasin", -x[1]))
+        b["dispo"] = sum(q for _, q in b["ailleurs"])
+    return magasin, bas
+
+
+def escpos_reappro():
+    cfg = reglages_impression()
+    magasin, bas = liste_reappro()
+    t = TicketEscpos(cfg)
+    t.centre()
+    soc, mag = societe(), magasin_infos()
+    if mag["nom"] or soc["nom"]:
+        t.ligne(mag["nom"] or soc["nom"])
+    t.gras(); t.grand(); t.ligne("A REAPPROVISIONNER"); t.grand(False); t.gras(False)
+    t.ligne(datetime.now().strftime("%d/%m/%Y %H:%M") + (f" - magasin {magasin}" if magasin else ""))
+    t.centre(False)
+    t.sep()
+    if not bas:
+        t.ligne("Aucun article sous son stock minimum.")
+    for b in bas:
+        t.gras(); t.ligne(f"[ ] {b['reference']}  {b['nom'] or ''}"[:t.l]); t.gras(False)
+        t.deux(f"    Magasin : {b['stock']} / min {b['stock_min']}", f"APPORTER {b['apporter']}")
+        if b["ailleurs"]:
+            ou = ", ".join(f"{e or '-'} ({q})" for e, q in b["ailleurs"][:4])
+            t.ligne(("    Prendre : " + ou)[:t.l * 2])
+            if b["dispo"] < b["apporter"]:
+                t.ligne(f"    ! seulement {b['dispo']} en reserve")
+        else:
+            t.ligne("    ! rien en reserve - a commander")
+        t.ligne()
+    t.sep()
+    t.ligne(f"{len(bas)} article(s)")
+    return t.fin()
+
+
+PAGE_REAPPRO = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>À réapprovisionner</title>
+<style>
+ body{font-family:"Segoe UI",Roboto,system-ui,sans-serif;margin:0;background:#eee}
+ .ticket{width:76mm;margin:14px auto;background:#fff;padding:5mm 4mm;font-size:10.5pt;color:#000}
+ .centre{text-align:center} h2{font-size:14pt;margin:2mm 0} .sep{border-top:1px dashed #000;margin:2mm 0}
+ .art{margin:2.5mm 0} .art b{font-size:11pt} .petit{font-size:9pt} .rouge{font-weight:700}
+ .outils{text-align:center;margin:10px} .outils button{padding:9px 16px;font-size:15px;border-radius:8px;border:0;background:#1F5FAD;color:#fff;cursor:pointer}
+ @media print{body{background:#fff} .ticket{margin:0;width:auto} .outils{display:none}}
+</style></head><body>
+<div class="outils"><button onclick="window.print()">🖨 Imprimer</button></div>
+<div class="ticket">
+ <div class="centre">{% if nom %}{{ nom }}<br>{% endif %}<h2>À RÉAPPROVISIONNER</h2>
+  <span class="petit">{{ maintenant }}{% if magasin %} — magasin « {{ magasin }} »{% endif %}</span></div>
+ <div class="sep"></div>
+ {% for b in bas %}<div class="art">☐ <b>{{ b.reference }}</b> {{ b.nom or '' }}<br>
+  <span class="petit">Magasin : {{ b.stock }} / min {{ b.stock_min }} — <b>apporter {{ b.apporter }}</b></span><br>
+  <span class="petit">{% if b.ailleurs %}Prendre : {% for e, q in b.ailleurs[:4] %}{{ e or '—' }} ({{ q }}){{ ', ' if not loop.last }}{% endfor %}
+   {% if b.dispo < b.apporter %}<br><span class="rouge">⚠ seulement {{ b.dispo }} en réserve</span>{% endif %}
+  {% else %}<span class="rouge">⚠ rien en réserve — à commander</span>{% endif %}</span></div>
+ {% else %}<p>Aucun article sous son stock minimum.</p>{% endfor %}
+ <div class="sep"></div>
+ <div class="petit">{{ bas|length }} article(s)</div>
+</div>
+{% if imprimer %}<script>window.onload = function () { window.print(); };</script>{% endif %}
+</body></html>"""
+
+
+@app.get("/caisse/reappro")
+def caisse_reappro():
+    magasin, bas = liste_reappro()
+    soc, mag = societe(), magasin_infos()
+    return render_template_string(PAGE_REAPPRO, bas=bas, magasin=magasin, nom=mag["nom"] or soc["nom"],
+                                  maintenant=datetime.now().strftime("%d/%m/%Y %H:%M"), imprimer=request.args.get("imprimer"))
+
+
+@app.get("/caisse/reappro/escpos")
+def caisse_reappro_escpos():
+    return jsonify(ok=True, data=base64.b64encode(escpos_reappro()).decode())
+
+
+@app.post("/caisse/reappro/imprimer")
+def caisse_reappro_imprimer():
+    try:
+        envoyer_reseau(reglage("impr_reseau"), escpos_reappro())
+    except Exception as e:
+        return jsonify(ok=False, erreur=f"imprimante réseau injoignable ({e})")
+    return jsonify(ok=True)
+
+
 @app.get("/caisse/ticket/<int:vid>")
 def caisse_ticket(vid):
     v = db().execute("SELECT * FROM ventes WHERE id = ?", (vid,)).fetchone()
@@ -4314,7 +4435,7 @@ PAGE_STOCK = """
       onsubmit="return confirm('Retirer cette demande de recomptage ?');"><button class="petit rouge">Retirer</button></form></td></tr>{% endfor %}
   </table></section>{% endif %}
  {% if bas %}<section class="bloc alerte-orange"><div class="bloc-titre"><h3>📉 Stock bas au magasin</h3>
-  <span class="compte">{{ bas|length }}</span>
+  <span class="compte">{{ bas|length }}</span><button type="button" class="petit" onclick="reapproImprimer(this)" style="margin-left:10px">🖨 Ticket des manquants</button>
   <span class="nom" style="margin-left:auto">Stock du magasin (« {{ magasin }} ») au minimum ou en dessous</span></div>
   <table><tr><th>Article</th><th class="n">Magasin</th><th class="n">Minimum</th><th>Ailleurs</th><th></th></tr>
   {% for b in bas %}<tr><td class="ref"><a class="lien ref-code" href="/article/{{ b.reference }}">{{ b.reference }}</a>
@@ -4384,6 +4505,7 @@ PAGE_STOCK = """
     {% else %}annulation vente{{ ' n° ' ~ m.vente if m.vente else ' (ventes remises à zéro)' }}{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="rien">Aucun mouvement depuis le début de l'inventaire</td></tr>{% endfor %}
   </table></div></section>
+""" + SCRIPT_REAPPRO + """
 </main></body></html>"""
 
 
@@ -4471,7 +4593,7 @@ PAGE_TRANSFERT = """
   <div class="tr-dispo" id="tr-info"></div>
  </section>
  {% if bas %}<section class="bloc alerte-orange"><div class="bloc-titre"><h3>📉 À réapprovisionner au magasin</h3>
-  <span class="compte">{{ bas|length }}</span>
+  <span class="compte">{{ bas|length }}</span><button type="button" class="petit" onclick="reapproImprimer(this)" style="margin-left:10px">🖨 Ticket des manquants</button>
   <span class="nom" style="margin-left:auto">Stock du magasin au minimum ou en dessous</span></div>
   <table><tr><th>Article</th><th class="n">Magasin</th><th class="n">Minimum</th><th>Disponible ailleurs</th><th></th></tr>
   {% for b in bas %}<tr><td class="ref"><a class="lien ref-code" href="/article/{{ b.reference }}">{{ b.reference }}</a>
@@ -4538,6 +4660,7 @@ PAGE_TRANSFERT = """
  document.getElementById('tr-ref').addEventListener('change', infoTransfert);
  if (MAGASIN) appliquerSens(sens()); else if (document.getElementById('tr-ref').value) infoTransfert();
  </script>
+""" + SCRIPT_REAPPRO + """
 </main></body></html>"""
 
 
@@ -4575,6 +4698,7 @@ def page_transfert():
         entete("Transferts magasin ⇄ réserve", "transfert") + PAGE_TRANSFERT, magasin=magasin, emplacements=emplacements,
         refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
         bas=articles_stock_bas(stocks, magasin, fiches), transferts=transferts, ref=request.args.get("ref", ""),
+        impression=config_impression_caisse(),
         sens="depuis" if request.args.get("sens") == "depuis" else "vers",
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
@@ -4611,7 +4735,7 @@ def stock():
         entete("Stock", "stock") + PAGE_STOCK, lignes=lignes, empl=empl, cat=cat, q=q, inv=inv, t=t,
         emplacements=emplacements, groupes_empl=groupes_empl, site=site,
         categories=liste_categories(), mouvements=mouvements, euros=euros,
-        recomptages=recomptages, bas=bas, magasin=magasin,
+        recomptages=recomptages, bas=bas, magasin=magasin, impression=config_impression_caisse(),
         refs=[(r, f["nom"]) for r, f in sorted(fiches.items(), key=lambda x: cle_naturelle(x[0]))],
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )

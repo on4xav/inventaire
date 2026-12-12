@@ -120,3 +120,17 @@ Pensez à en télécharger une régulièrement sur un PC (la carte SD peut lâch
 Nommer la clé `SAUVEGARDE` (FAT32 ou exFAT), puis une seule fois en SSH : `sudo bash ~/inventaire/serveur/cle-usb.sh`.
 La clé se monte toute seule dans `/media/sauvegarde` ; chaque sauvegarde y est copiée (dossier `inventaire-sauvegardes`,
 60 gardées). Elle se démonte après une minute d'inactivité : on peut la retirer sans risque.
+
+
+## Imprimante tickets et tiroir-caisse
+
+Réglages : **Maintenance → Imprimante tickets et tiroir-caisse**.
+
+- **Imprimante branchée sur le PC de caisse** (USB, série, ou installée dans Windows) : le PC de caisse fait tourner
+  le *pont d'impression* (`pont-caisse/pont_caisse.py`, Python 3 seul, n'écoute que sur 127.0.0.1:8765).
+  Installation sous Linux, sur le PC de caisse : `curl -fsSL http://<serveur>:5000/pont-caisse/installer-linux.sh | bash`
+  (service `pont-caisse`, démarre avec le PC). Sous Windows : voir la tuile (pont_caisse.py + demarrer-pont.bat).
+- **Imprimante réseau** (port 9100) : le serveur lui envoie lui-même le ticket.
+- **Tiroir** : branché sur l'imprimante (impulsion ESC p) ou module USB de tiroir (port série via le pont) ;
+  ouverture à chaque vente en espèces, à chaque vente, ou seulement avec le bouton « 💰 Tiroir » de la caisse.
+- Tickets ESC/POS 80 ou 58 mm, logo (Pillow : `sudo apt install python3-pil`), coupe du papier.

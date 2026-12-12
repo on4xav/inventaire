@@ -19,6 +19,7 @@ Base de données : inventaire.db (SQLite) à côté de ce script.
 import csv
 import hashlib
 import hmac
+import base64
 import io
 import json
 import os
@@ -893,6 +894,9 @@ PAGE = """<!doctype html>
  .jauge{display:inline-block;width:120px;height:9px;border-radius:9px;background:#e6ebf2;vertical-align:middle;margin-right:8px;overflow:hidden}
  .jauge span{display:block;height:100%;background:var(--bleu);border-radius:9px}
  .bloc-cle{margin-top:14px;padding:12px 14px;background:#f6f8fb;border-radius:10px;display:flex;flex-direction:column;gap:4px}
+ #form-impr .soc-grille>div,#form-impr div[class^="si-"]{display:flex;flex-direction:column;gap:6px}
+ #form-impr input:not([type=checkbox]),#form-impr select{padding:9px 12px;max-width:520px}
+ #form-impr .coche{flex-direction:row}
  .soc-sous{margin:14px 0 10px;font-size:16px;color:var(--bleu);border-bottom:1px solid var(--bord);padding-bottom:6px}
  .soc-grille{display:grid;grid-template-columns:minmax(220px,1fr) minmax(260px,1.4fr);gap:28px;align-items:start}
  @media (max-width:760px){.soc-grille{grid-template-columns:1fr}}
@@ -3030,6 +3034,7 @@ PAGE_CAISSE = """
    <input id="scan" class="recherche" placeholder="🔍 N° d'article, code-barres ou nom… (3*06885 = 3 pièces)" autocomplete="off" autofocus>
    <button class="petit" id="bascule-pave" title="Pavé numérique">🔢</button>
    <button class="petit" id="ouvrir-transfert" title="Transférer du stock vers le magasin" style="font-size:16px">🔁 Transfert</button>
+   <button class="petit" id="ouvrir-tiroir" title="Ouvrir le tiroir-caisse" style="font-size:16px" hidden>💰 Tiroir</button>
    <button class="petit" id="plein-ecran" title="Plein écran (Échap pour quitter)" style="font-size:16px">⛶ Plein écran</button>
   </div>
   <div id="pave" class="pave">
@@ -3402,6 +3407,8 @@ $('valider').addEventListener('click', async () => {
       ? `<div class="al rouge">⚠ <b>${al.reference}</b> ${al.nom || ''} : stock négatif (${al.stock}) au magasin.
          <br>Un nouveau comptage est demandé (il apparaît sur le téléphone).</div>`
       : `<div class="al">📉 <b>${al.reference}</b> ${al.nom || ''} : plus que ${al.stock} pièce(s) au magasin (minimum ${al.stock_min}).</div>`).join('');
+    $('imprimer').textContent = IMPR.mode !== 'navigateur' && IMPR.auto ? '🖨 Réimprimer le ticket' : '🖨 Imprimer le ticket';
+    apresVente(d.id, mode);                             // ticket et tiroir (imprimante tickets / tiroir-caisse)
     panier = []; dessinerTicket(); dessinerCats();
     viderRecherche();                                   // vente faite : zone de recherche remise à blanc
   } catch (err) { alert('Vente non enregistrée : ' + err.message); }
@@ -3409,6 +3416,59 @@ $('valider').addEventListener('click', async () => {
 });
 $('nouvelle').addEventListener('click', () => {           // client suivant : retour à l'écran des catégories
   $('voile').classList.remove('ouvert'); categorie = null; dessinerCats(); viderRecherche(); $('scan').focus(); });
+
+
+// ---- imprimante tickets et tiroir-caisse (réglages : Maintenance → Imprimante tickets et tiroir-caisse)
+const IMPR = {{ impression|tojson }};
+let derniereVente = null;
+async function versPont(chemin, cible, data, vitesse) {
+  let r;
+  try {
+    r = await fetch(IMPR.pont + chemin, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                         body: JSON.stringify({cible: cible, data: data, vitesse: vitesse || 9600})});
+  } catch (e) { throw new Error('pont d’impression injoignable sur ce PC (installé et démarré ?)'); }
+  const d = await r.json(); if (!d.ok) throw new Error(d.erreur || 'erreur');
+}
+async function imprimerTicket(id, avecTiroir) {
+  const tiroirImpr = avecTiroir && IMPR.tiroir_mode === 'imprimante';
+  if (IMPR.mode === 'pont') {
+    const d = await (await fetch('/caisse/ticket/' + id + '/escpos?tiroir=' + (tiroirImpr ? 1 : 0))).json();
+    if (!d.ok) throw new Error(d.erreur);
+    await versPont('/imprimer', IMPR.cible, d.data);
+  } else if (IMPR.mode === 'reseau') {
+    const d = await (await fetch('/caisse/ticket/' + id + '/imprimer', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                                      body: JSON.stringify({tiroir: tiroirImpr})})).json();
+    if (!d.ok) throw new Error(d.erreur);
+  } else window.open('/caisse/ticket/' + id + '?imprimer=1', '_blank');
+  return tiroirImpr;   // le tiroir s'est ouvert avec le ticket
+}
+async function ouvrirTiroir() {
+  if (IMPR.tiroir_mode === 'module') return versPont('/tiroir', IMPR.tiroir_cible, IMPR.tiroir_b64, IMPR.tiroir_vitesse);
+  if (IMPR.tiroir_mode !== 'imprimante') return;
+  if (IMPR.mode === 'reseau') {
+    const d = await (await fetch('/caisse/tiroir', {method: 'POST'})).json(); if (!d.ok) throw new Error(d.erreur);
+  } else return versPont('/tiroir', IMPR.cible, IMPR.tiroir_b64);
+}
+async function apresVente(id, paiement) {
+  derniereVente = id;
+  const tiroir = IMPR.tiroir_mode !== 'aucun' && (IMPR.tiroir_quand === 'toujours' || (IMPR.tiroir_quand === 'especes' && paiement === 'especes'));
+  let ouvert = false;
+  try { if (IMPR.mode !== 'navigateur' && IMPR.auto) ouvert = await imprimerTicket(id, tiroir); }
+  catch (e) { $('fin-alertes').insertAdjacentHTML('afterbegin', '<div class="al rouge">🖨 Ticket non imprimé : ' + e.message + '</div>'); }
+  try { if (tiroir && !ouvert) await ouvrirTiroir(); }
+  catch (e) { $('fin-alertes').insertAdjacentHTML('afterbegin', '<div class="al rouge">💰 Tiroir non ouvert : ' + e.message + '</div>'); }
+}
+if (IMPR.tiroir_mode !== 'aucun') $('ouvrir-tiroir').hidden = false;
+$('ouvrir-tiroir').addEventListener('click', async () => {
+  try { await ouvrirTiroir(); message('💰 Tiroir ouvert', true); } catch (e) { message('✖ Tiroir : ' + e.message, false); }
+  $('scan').focus();
+});
+$('imprimer').addEventListener('click', async e => {
+  if (IMPR.mode === 'navigateur' || !derniereVente) return;    // fenêtre d'impression du navigateur (lien normal)
+  e.preventDefault();
+  try { await imprimerTicket(derniereVente, false); $('imprimer').textContent = '✔ Ticket imprimé — réimprimer'; }
+  catch (err) { alert('Ticket non imprimé : ' + err.message); }
+});
 
 // ---- transfert d'un emplacement vers le magasin
 let trArticle = null, trSource = null;
@@ -3612,7 +3672,8 @@ def caisse():
                          "recompter": a["reference"] in a_recompter})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
     return render_template_string(html, articles=articles, emplacement=emplacement, categories=liste_categories(),
-                                  favoris=favoris_caisse({a["reference"] for a in articles}))
+                                  favoris=favoris_caisse({a["reference"] for a in articles}),
+                                  impression=config_impression_caisse())
 
 
 NB_FAVORIS = 12      # tuiles « les plus vendus » sur le premier écran de la caisse
@@ -3827,6 +3888,302 @@ PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><tit
 </div>
 {% if imprimer %}<script>window.onload = function () { window.print(); };</script>{% endif %}
 </body></html>"""
+
+
+# ---------------------------------------------------------------- imprimante tickets (ESC/POS) et tiroir-caisse
+# Le PC de caisse est au magasin, le serveur au dépôt : l'imprimante branchée sur le PC de caisse est pilotée par
+# le « pont d'impression » (serveur/pont-caisse/pont_caisse.py) qui tourne sur ce PC. La page de caisse demande le
+# ticket mis en forme au serveur puis le passe au pont. Une imprimante réseau peut aussi être pilotée par le serveur.
+IMPR_DEFAUTS = {"mode": "navigateur", "pont": "http://127.0.0.1:8765", "cible": "/dev/usb/lp0", "reseau": "",
+                "largeur": "48", "codes": "cp858", "logo": "1", "auto": "1", "couper": "1",
+                "tiroir_mode": "aucun", "tiroir_cible": "/dev/ttyUSB0", "tiroir_octets": "1B 70 00 19 FA",
+                "tiroir_quand": "especes", "tiroir_vitesse": "9600"}
+PAGES_CODES = {"cp858": (19, "cp858", "PC858 (€, accents) — la plupart des imprimantes"),
+               "cp850": (2, "cp850", "PC850 (accents, sans €)"),
+               "cp1252": (16, "cp1252", "Windows-1252"),
+               "ascii": (None, "ascii", "sans accents (imprimante basique)")}
+
+
+def reglages_impression():
+    return {k: reglage("impr_" + k, v) for k, v in IMPR_DEFAUTS.items()}
+
+
+def octets_hex(txt):
+    """« 1B 70 00 19 FA » -> bytes (tiroir-caisse)."""
+    try:
+        return bytes.fromhex(re.sub(r"[^0-9A-Fa-f]", "", txt or "")) or b"\x1bp\x00\x19\xfa"
+    except ValueError:
+        return b"\x1bp\x00\x19\xfa"
+
+
+class TicketEscpos:
+    """Petit générateur de ticket ESC/POS (imprimantes 80 ou 58 mm compatibles Epson)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.l = int(cfg.get("largeur") or 48)
+        self.cp, self.codec, _ = PAGES_CODES.get(cfg.get("codes"), PAGES_CODES["cp858"])
+        self.b = bytearray(b"\x1b@")                      # initialisation
+        if self.cp is not None:
+            self.b += b"\x1bt" + bytes([self.cp])          # page de codes
+
+    def txt(self, t):
+        t = str(t)
+        if self.codec == "ascii":
+            t = unicodedata.normalize("NFKD", t.replace("€", "EUR")).encode("ascii", "ignore").decode()
+        elif self.codec == "cp850":
+            t = t.replace("€", "EUR")
+        return t.replace("’", "'").replace("—", "-").replace("–", "-").encode(self.codec, "replace")
+
+    def ligne(self, t=""):
+        self.b += self.txt(t) + b"\n"
+
+    def centre(self, on=True):
+        self.b += b"\x1ba" + (b"\x01" if on else b"\x00")
+
+    def gras(self, on=True):
+        self.b += b"\x1bE" + (b"\x01" if on else b"\x00")
+
+    def grand(self, on=True):
+        self.b += b"\x1d!" + (b"\x11" if on else b"\x00")
+
+    def deux(self, gauche, droite, largeur=None):
+        n = largeur or self.l
+        gauche = str(gauche)[:max(1, n - len(str(droite)) - 1)]
+        self.ligne(gauche + " " * max(1, n - len(gauche) - len(str(droite))) + str(droite))
+
+    def sep(self):
+        self.ligne("-" * self.l)
+
+    def logo(self, chemin):
+        """Logo en image noir et blanc (GS v 0). Nécessite Pillow ; sinon on passe."""
+        try:
+            from PIL import Image
+            im = Image.open(chemin)
+            if im.mode in ("RGBA", "LA", "P"):
+                im = im.convert("RGBA")
+                fond = Image.new("RGBA", im.size, (255, 255, 255, 255))
+                fond.alpha_composite(im)
+                im = fond
+            im = im.convert("L")
+            maxi = int({48: 576, 42: 512, 32: 384}.get(self.l, 384) * 0.6)
+            if im.width > maxi:
+                im = im.resize((maxi, max(1, int(im.height * maxi / im.width))))
+            if im.height > 240:
+                im = im.resize((max(1, int(im.width * 240 / im.height)), 240))
+            im = im.convert("1")
+            w8 = (im.width + 7) // 8
+            px = im.load()
+            data = bytearray()
+            for y in range(im.height):
+                for xb in range(w8):
+                    octet = 0
+                    for bit in range(8):
+                        x = xb * 8 + bit
+                        if x < im.width and px[x, y] == 0:
+                            octet |= 0x80 >> bit
+                    data.append(octet)
+            self.centre()
+            self.b += b"\x1dv0\x00" + bytes([w8 & 255, w8 >> 8, im.height & 255, im.height >> 8]) + data + b"\n"
+        except Exception:
+            pass
+
+    def fin(self, tiroir=b""):
+        self.b += b"\n" * 4
+        if self.cfg.get("couper") == "1":
+            self.b += b"\x1dV\x42\x00"                    # coupe (partielle, après avance)
+        return bytes(tiroir) + bytes(self.b)             # le tiroir s'ouvre pendant l'impression
+
+
+def euros_ticket(v):
+    return f"{v:,.2f}".replace(",", " ").replace(".", ",") + " €"
+
+
+def entete_ticket(t, cfg):
+    soc, mag = societe(), magasin_infos()
+    nom, adr, tel = mag["nom"] or soc["nom"], mag["adresse"] or soc["adresse"], mag["telephone"] or soc["telephone"]
+    if cfg.get("logo") == "1":
+        f = chemin_logo("logo_magasin") or chemin_logo()
+        if f and not f.lower().endswith(".svg"):
+            t.logo(f)
+    t.centre()
+    if nom:
+        t.gras(); t.grand(); t.ligne(nom); t.grand(False); t.gras(False)
+    for l in (adr or "").splitlines():
+        t.ligne(l)
+    if tel:
+        t.ligne("Tel. " + tel)
+    if mag["email"]:
+        t.ligne(mag["email"])
+    if soc["nom"] and soc["nom"] != nom:
+        t.ligne(soc["nom"])
+    if soc["tva"]:
+        t.ligne("TVA " + soc["tva"])
+    return mag
+
+
+def escpos_ticket(vid, tiroir=False):
+    cfg = reglages_impression()
+    v = db().execute("SELECT * FROM ventes WHERE id = ?", (vid,)).fetchone()
+    if v is None:
+        return None
+    lignes = db().execute("SELECT * FROM ventes_lignes WHERE vente = ? ORDER BY id", (vid,)).fetchall()
+    fiches = {a["reference"]: a for a in db().execute("SELECT reference, taux_tva FROM articles")}
+    t = TicketEscpos(cfg)
+    mag = entete_ticket(t, cfg)
+    t.ligne()
+    t.gras(); t.ligne(f"Ticket n° {v['id']}"); t.gras(False)
+    t.ligne(f"{v['date'][8:10]}/{v['date'][5:7]}/{v['date'][:4]} {v['date'][11:16]}")
+    if v["statut"] == "annulee":
+        t.gras(); t.ligne("*** VENTE ANNULEE ***"); t.gras(False)
+    t.centre(False)
+    t.sep()
+    recap = {}
+    for l in lignes:
+        t.gras(); t.ligne((l["nom"] or l["reference"])[:t.l]); t.gras(False)
+        t.deux(f"  {l['reference']}  {l['quantite']} x {euros_ticket(l['prix_unitaire'])}", euros_ticket(l["total"]))
+        taux = l["taux_tva"] if l["taux_tva"] is not None else taux_de(fiches.get(l["reference"]))
+        recap[taux] = recap.get(taux, 0) + l["total"]
+    t.sep()
+    t.gras(); t.grand()
+    t.deux("TOTAL", euros_ticket(v["total"]), t.l // 2)
+    t.grand(False); t.gras(False)
+    t.deux(MODES.get(v["paiement"], v["paiement"]), euros_ticket(v["recu"] if v["recu"] is not None else v["total"]))
+    if v["rendu"]:
+        t.deux("Rendu", euros_ticket(v["rendu"]))
+    if recap:
+        t.sep()
+        t.deux(f"{'Taux TVA':<9} {'HTVA':>11}", "TVA")
+        for taux, ttc in sorted(recap.items(), reverse=True):
+            h = ttc / (1 + taux / 100)
+            t.deux(f"{fmt_taux(taux):<9} {euros_ticket(h):>11}", euros_ticket(ttc - h))
+    t.sep()
+    t.centre()
+    t.ligne(mag["message"] or "Merci de votre visite !")
+    if mag["horaires"]:
+        t.ligne()
+        t.ligne("Heures d'ouverture :")
+        for l in mag["horaires"].splitlines():
+            t.ligne(l)
+    t.ligne()
+    t.ligne("Ce ticket n'est pas une facture.")
+    return t.fin(octets_hex(cfg["tiroir_octets"]) if tiroir else b"")
+
+
+def escpos_test(cfg=None):
+    cfg = cfg or reglages_impression()
+    t = TicketEscpos(cfg)
+    entete_ticket(t, cfg)
+    t.ligne()
+    t.gras(); t.ligne("TICKET DE TEST"); t.gras(False)
+    t.ligne(datetime.now().strftime("%d/%m/%Y %H:%M"))
+    t.centre(False)
+    t.sep()
+    t.deux("Accents : éèêàçù ÉÈÀ", "12,50 €")
+    t.deux("1234567890" * 2, "OK")
+    t.sep()
+    t.centre()
+    t.ligne(f"Largeur : {t.l} caractères")
+    t.ligne("La ligne ci-dessous doit tenir")
+    t.ligne("sur une seule ligne :")
+    t.centre(False)
+    t.ligne("<" + "=" * (t.l - 2) + ">")
+    return t.fin()
+
+
+def envoyer_reseau(adresse, donnees):
+    """Imprimante réseau ESC/POS (port 9100) pilotée directement par le serveur."""
+    hote, _, port = (adresse or "").strip().partition(":")
+    if not hote:
+        raise ValueError("adresse de l'imprimante réseau non réglée (Maintenance)")
+    with socket.create_connection((hote, int(port or 9100)), timeout=6) as c:
+        c.sendall(donnees)
+
+
+def config_impression_caisse():
+    """Ce dont la page de caisse a besoin (sans rien de sensible)."""
+    cfg = reglages_impression()
+    return {"mode": cfg["mode"], "pont": cfg["pont"].rstrip("/"), "cible": cfg["cible"], "auto": cfg["auto"] == "1",
+            "tiroir_mode": cfg["tiroir_mode"], "tiroir_cible": cfg["tiroir_cible"], "tiroir_quand": cfg["tiroir_quand"],
+            "tiroir_vitesse": int(cfg["tiroir_vitesse"] or 9600),
+            "tiroir_b64": base64.b64encode(octets_hex(cfg["tiroir_octets"])).decode()}
+
+
+@app.get("/caisse/ticket/<int:vid>/escpos")
+def caisse_ticket_escpos(vid):
+    d = escpos_ticket(vid, tiroir=request.args.get("tiroir") == "1")
+    if d is None:
+        return jsonify(ok=False, erreur="ticket introuvable"), 404
+    return jsonify(ok=True, data=base64.b64encode(d).decode())
+
+
+@app.post("/caisse/ticket/<int:vid>/imprimer")
+def caisse_ticket_imprimer(vid):
+    """Imprimante réseau : le serveur envoie lui-même le ticket."""
+    d = escpos_ticket(vid, tiroir=bool((request.get_json(silent=True) or {}).get("tiroir")))
+    if d is None:
+        return jsonify(ok=False, erreur="ticket introuvable"), 404
+    try:
+        envoyer_reseau(reglage("impr_reseau"), d)
+    except Exception as e:
+        return jsonify(ok=False, erreur=f"imprimante réseau injoignable ({e})")
+    return jsonify(ok=True)
+
+
+@app.post("/caisse/tiroir")
+def caisse_tiroir():
+    """Imprimante réseau avec tiroir branché dessus : impulsion d'ouverture envoyée par le serveur."""
+    try:
+        envoyer_reseau(reglage("impr_reseau"), octets_hex(reglage("impr_tiroir_octets", IMPR_DEFAUTS["tiroir_octets"])))
+    except Exception as e:
+        return jsonify(ok=False, erreur=f"imprimante réseau injoignable ({e})")
+    return jsonify(ok=True)
+
+
+@app.post("/caisse/escpos/test")
+def caisse_escpos_test():
+    """Ticket de test avec les réglages du formulaire (pas encore enregistrés) ; imprimé par le serveur si demandé."""
+    d = request.get_json(silent=True) or {}
+    cfg = dict(reglages_impression(), **{k: str(v) for k, v in d.items() if k in IMPR_DEFAUTS})
+    donnees = escpos_test(cfg)
+    if d.get("envoyer") == "reseau":
+        try:
+            envoyer_reseau(cfg["reseau"], octets_hex(cfg["tiroir_octets"]) if d.get("tiroir") else donnees)
+        except Exception as e:
+            return jsonify(ok=False, erreur=f"imprimante réseau injoignable ({e})")
+        return jsonify(ok=True)
+    return jsonify(ok=True, data=base64.b64encode(donnees).decode())
+
+
+@app.post("/maintenance/impression")
+def maintenance_impression():
+    f = request.form
+    choix = {"mode": ("navigateur", "pont", "reseau"), "tiroir_mode": ("aucun", "imprimante", "module"),
+             "tiroir_quand": ("especes", "toujours", "jamais"), "largeur": ("48", "42", "32"), "codes": tuple(PAGES_CODES)}
+    for k in IMPR_DEFAUTS:
+        v = (f.get(k) or "").strip()[:200]
+        if k in ("logo", "auto", "couper"):
+            v = "1" if f.get(k) else "0"
+        elif k in choix and v not in choix[k]:
+            v = IMPR_DEFAUTS[k]
+        elif k == "tiroir_vitesse" and not v.isdigit():
+            v = "9600"
+        ecrire_reglage("impr_" + k, v)
+    return redirect(url_for("maintenance", ok="Réglages de l'imprimante et du tiroir enregistrés ✓") + "#impression")
+
+
+@app.get("/pont-caisse/<nom>")
+def pont_caisse_fichier(nom):
+    """Fichiers du pont d'impression, à télécharger depuis le PC de caisse."""
+    dossier = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pont-caisse")
+    if nom not in ("pont_caisse.py", "installer-linux.sh", "demarrer-pont.bat"):
+        return "Introuvable", 404
+    with open(os.path.join(dossier, nom), "rb") as fh:
+        contenu = fh.read()
+    if nom == "installer-linux.sh":
+        contenu = contenu.replace(b"__SERVEUR__", request.host_url.rstrip("/").encode())
+    return Response(contenu, mimetype="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename={nom}"})
 
 
 @app.get("/caisse/ticket/<int:vid>")
@@ -4398,6 +4755,95 @@ PAGE_MAINTENANCE = """
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
   </div>
+  <div class="carte-maint" id="impression" data-resume="{{ {'navigateur': 'Impression par le navigateur', 'pont': 'Imprimante tickets du poste de caisse', 'reseau': 'Imprimante réseau'}[impr.mode] }} · tiroir : {{ {'aucun': 'aucun', 'imprimante': 'sur l’imprimante', 'module': 'module USB'}[impr.tiroir_mode] }}">
+   <h3>🖨️ Imprimante tickets et tiroir-caisse</h3>
+   <form method="post" action="/maintenance/impression" class="pile" id="form-impr" style="max-width:none">
+    <div class="soc-grille">
+    <div>
+     <h4 class="soc-sous" style="margin-top:0">🧾 Imprimante</h4>
+     <label class="lib">Comment imprimer les tickets</label>
+     <select name="mode" id="impr-mode">
+      <option value="navigateur" {{ 'selected' if impr.mode == 'navigateur' }}>Fenêtre d’impression du navigateur (comme avant)</option>
+      <option value="pont" {{ 'selected' if impr.mode == 'pont' }}>Imprimante tickets branchée sur le PC de caisse (pont d’impression)</option>
+      <option value="reseau" {{ 'selected' if impr.mode == 'reseau' }}>Imprimante tickets réseau (Ethernet / Wi-Fi), pilotée par le serveur</option>
+     </select>
+     <div class="si-pont">
+      <label class="lib">Imprimante sur le PC de caisse</label>
+      <input name="cible" id="impr-cible" value="{{ impr.cible }}" list="liste-periph" placeholder="/dev/usb/lp0, COM3, win:Nom de l’imprimante, tcp:192.168.1.50:9100">
+      <label class="lib">Adresse du pont d’impression (sur le PC de caisse)</label>
+      <input name="pont" id="impr-pont" value="{{ impr.pont }}">
+     </div>
+     <div class="si-reseau">
+      <label class="lib">Adresse de l’imprimante réseau</label>
+      <input name="reseau" id="impr-reseau" value="{{ impr.reseau }}" placeholder="192.168.1.50:9100">
+      <p class="nom">Le Raspberry doit pouvoir joindre cette adresse (même réseau, ou via le tunnel).</p>
+     </div>
+     <div class="si-escpos">
+      <label class="lib">Largeur du papier</label>
+      <select name="largeur">
+       <option value="48" {{ 'selected' if impr.largeur == '48' }}>80 mm (48 caractères)</option>
+       <option value="42" {{ 'selected' if impr.largeur == '42' }}>80 mm, police large (42 caractères)</option>
+       <option value="32" {{ 'selected' if impr.largeur == '32' }}>58 mm (32 caractères)</option>
+      </select>
+      <label class="lib">Accents et symbole €</label>
+      <select name="codes">{% for k, (n, c, lib) in pages_codes.items() %}<option value="{{ k }}" {{ 'selected' if impr.codes == k }}>{{ lib }}</option>{% endfor %}</select>
+      <label class="coche"><input type="checkbox" name="logo" {{ 'checked' if impr.logo == '1' }}> Imprimer le logo (magasin, sinon société)</label>
+      <label class="coche"><input type="checkbox" name="couper" {{ 'checked' if impr.couper == '1' }}> Couper le papier après le ticket</label>
+      <label class="coche"><input type="checkbox" name="auto" {{ 'checked' if impr.auto == '1' }}> Imprimer le ticket automatiquement à chaque vente</label>
+     </div>
+    </div>
+    <div>
+     <h4 class="soc-sous" style="margin-top:0">💰 Tiroir-caisse</h4>
+     <label class="lib">Branchement du tiroir</label>
+     <select name="tiroir_mode" id="tiroir-mode">
+      <option value="aucun" {{ 'selected' if impr.tiroir_mode == 'aucun' }}>Pas de tiroir piloté</option>
+      <option value="imprimante" {{ 'selected' if impr.tiroir_mode == 'imprimante' }}>Branché sur l’imprimante tickets (prise RJ11/RJ12)</option>
+      <option value="module" {{ 'selected' if impr.tiroir_mode == 'module' }}>Module USB de tiroir-caisse sur le PC de caisse (pont d’impression)</option>
+     </select>
+     <div class="si-module">
+      <label class="lib">Port du module USB</label>
+      <input name="tiroir_cible" id="tiroir-cible" value="{{ impr.tiroir_cible }}" list="liste-periph" placeholder="/dev/ttyUSB0 ou COM4">
+      <label class="lib">Vitesse du port (bauds)</label>
+      <input name="tiroir_vitesse" value="{{ impr.tiroir_vitesse }}" inputmode="numeric">
+     </div>
+     <div class="si-tiroir">
+      <label class="lib">Ouvrir le tiroir</label>
+      <select name="tiroir_quand">
+       <option value="especes" {{ 'selected' if impr.tiroir_quand == 'especes' }}>À chaque vente payée en espèces</option>
+       <option value="toujours" {{ 'selected' if impr.tiroir_quand == 'toujours' }}>À chaque vente (tous paiements)</option>
+       <option value="jamais" {{ 'selected' if impr.tiroir_quand == 'jamais' }}>Seulement avec le bouton « 💰 Tiroir » de la caisse</option>
+      </select>
+      <label class="lib">Commande d’ouverture (hexadécimal)</label>
+      <input name="tiroir_octets" value="{{ impr.tiroir_octets }}" placeholder="1B 70 00 19 FA">
+      <p class="nom">« 1B 70 00 19 FA » convient à la plupart des imprimantes et des modules USB.
+       Si le tiroir est branché sur la 2e prise de l’imprimante : « 1B 70 01 19 FA ».</p>
+     </div>
+    </div>
+    </div>
+    <datalist id="liste-periph"></datalist>
+    <div class="ligne-cat" style="margin-top:6px">
+     <button class="petit plein">💾 Enregistrer</button>
+     <button type="button" class="petit si-pont-ou-module" id="impr-detecter">🔎 Détecter les périphériques de ce PC</button>
+     <button type="button" class="petit si-escpos" id="impr-test">🧾 Imprimer un ticket de test</button>
+     <button type="button" class="petit si-tiroir" id="tiroir-test">💰 Ouvrir le tiroir</button>
+    </div>
+    <div id="impr-etat" class="nom" style="margin-top:6px"></div>
+   </form>
+   <details class="si-pont-ou-module" style="margin-top:12px"><summary class="lien">Installer le pont d’impression sur le PC de caisse</summary>
+    <p class="nom">Le pont est un petit programme qui tourne sur le PC de caisse (celui où sont branchés l’imprimante
+     et le tiroir). Il n’écoute que sur ce PC (127.0.0.1) : rien n’est ouvert sur le réseau. Les tests ci-dessus
+     doivent être faits <b>depuis le navigateur du PC de caisse</b>.</p>
+    <p class="lib">PC de caisse sous Linux (Ubuntu…) — ouvrir un terminal et coller :</p>
+    <pre class="cmd" id="cmd-pont">curl -fsSL {{ request.host_url }}pont-caisse/installer-linux.sh | bash</pre>
+    <p class="lib">PC de caisse sous Windows</p>
+    <p class="nom">1. Installer Python (python.org, cocher « Add to PATH »). 2. Télécharger
+     <a class="lien" href="/pont-caisse/pont_caisse.py">pont_caisse.py</a> et
+     <a class="lien" href="/pont-caisse/demarrer-pont.bat">demarrer-pont.bat</a> dans un même dossier (par ex. C:\\PontCaisse).
+     3. Pour une imprimante installée dans Windows : <code>pip install pywin32</code>, puis destination « win:Nom de l’imprimante ».
+     4. Double-cliquer demarrer-pont.bat, et en mettre un raccourci dans le dossier de démarrage (Win+R : <code>shell:startup</code>).</p>
+    <p class="nom">Chrome peut demander la première fois l’autorisation d’accéder « aux appareils du réseau local » : répondre Autoriser.</p>
+   </details>
+  </div>
   <div class="carte-maint" id="site-articles" data-resume="Ajouter les articles du catalogue en ligne">
    <h3>🌐 Articles du site cliteur.be</h3>
    <p class="nom">Lit le catalogue en ligne et <b>crée les articles</b> qui manquent : référence, nom, catégorie
@@ -4526,6 +4972,65 @@ PAGE_MAINTENANCE = """
   </div>
  </div>
  <script>
+ // ---- imprimante tickets / tiroir : champs selon les choix, tests depuis ce PC
+ (function () {
+  const f = document.getElementById('form-impr'); if (!f) return;
+  const $i = id => document.getElementById(id), etat = $i('impr-etat');
+  function montrer() {
+   const m = $i('impr-mode').value, t = $i('tiroir-mode').value;
+   const vis = {'si-pont': m === 'pont', 'si-reseau': m === 'reseau', 'si-escpos': m !== 'navigateur',
+                'si-module': t === 'module', 'si-tiroir': t !== 'aucun', 'si-pont-ou-module': m === 'pont' || t === 'module'};
+   document.querySelectorAll('#impression [class*="si-"]').forEach(el => {
+    const c = [...el.classList].find(x => x.startsWith('si-')); el.style.display = vis[c] ? '' : 'none'; });
+  }
+  f.addEventListener('change', montrer); montrer();
+  const dire = (t, ok) => { etat.innerHTML = t; etat.style.color = ok ? 'var(--vert)' : 'var(--rouge)'; };
+  const valeurs = () => Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, v]).concat(
+    ['logo', 'couper', 'auto'].map(k => [k, f.elements[k].checked ? '1' : '0'])));
+  async function pont(chemin, corps) {
+   const url = $i('impr-pont').value.replace(/[/]+$/, '') + chemin;
+   const r = await fetch(url, corps ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(corps)} : {});
+   const d = await r.json(); if (!d.ok) throw new Error(d.erreur || 'erreur'); return d;
+  }
+  const horsPont = 'Pont d’impression injoignable depuis ce PC : faites le test sur le PC de caisse, après avoir installé le pont (voir plus bas).';
+  $i('impr-detecter').onclick = async () => {
+   try {
+    const d = await pont('/peripheriques');
+    $i('liste-periph').innerHTML = d.peripheriques.map(p => `<option value="${p.cible}">${p.type}</option>`).join('');
+    dire(d.peripheriques.length ? '✔ Trouvé sur ce PC : ' + d.peripheriques.map(p => `<b>${p.cible}</b> (${p.type})`).join(' · ')
+         + '<br>Choisissez-les dans les cases « Imprimante » / « Port du module » (liste proposée).' : 'Pont joignable, mais aucun périphérique trouvé (branché et allumé ?).', true);
+   } catch (e) { dire(e instanceof TypeError ? horsPont : '✖ ' + e.message, false); }
+  };
+  $i('impr-test').onclick = async () => {
+   const v = valeurs();
+   try {
+    if (v.mode === 'reseau') {
+     const d = await (await fetch('/caisse/escpos/test', {method: 'POST', headers: {'Content-Type': 'application/json'},
+       body: JSON.stringify(Object.assign(v, {envoyer: 'reseau'}))})).json();
+     if (!d.ok) throw new Error(d.erreur);
+    } else {
+     const d = await (await fetch('/caisse/escpos/test', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(v)})).json();
+     await pont('/imprimer', {cible: v.cible, data: d.data});
+    }
+    dire('✔ Ticket de test envoyé. S’il ne sort rien : vérifiez la destination ; accents faux : changez « Accents et symbole € ».', true);
+   } catch (e) { dire(e instanceof TypeError ? horsPont : '✖ ' + e.message, false); }
+  };
+  $i('tiroir-test').onclick = async () => {
+   const v = valeurs();
+   try {
+    const hex = (v.tiroir_octets || '1B 70 00 19 FA').replace(/[^0-9a-fA-F]/g, '');
+    const b64 = btoa(String.fromCharCode(...(hex.match(/../g) || []).map(h => parseInt(h, 16))));
+    if (v.tiroir_mode === 'module') await pont('/tiroir', {cible: v.tiroir_cible, data: b64, vitesse: v.tiroir_vitesse});
+    else if (v.mode === 'reseau') {
+     const d = await (await fetch('/caisse/escpos/test', {method: 'POST', headers: {'Content-Type': 'application/json'},
+       body: JSON.stringify(Object.assign(v, {envoyer: 'reseau', tiroir: 1}))})).json();
+     if (!d.ok) throw new Error(d.erreur);
+    } else await pont('/tiroir', {cible: v.cible, data: b64});
+    dire('✔ Commande d’ouverture envoyée au tiroir.', true);
+   } catch (e) { dire(e instanceof TypeError ? horsPont : '✖ ' + e.message, false); }
+  };
+ })();
+
  // Tuiles : seul le titre est visible ; un clic déplie la carte (une seule ouverte à la fois)
  (function () {
    const cartes = [...document.querySelectorAll('.cartes > .carte-maint')];
@@ -4567,6 +5072,7 @@ def maintenance():
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
         infos=infos_serveur(), cle=etat_cle(), soc=societe(), champs_societe=CHAMPS_SOCIETE,
         mag=magasin_infos(), champs_magasin=CHAMPS_MAGASIN, logo_mag=url_logo("logo_magasin"),
+        impr=reglages_impression(), pages_codes=PAGES_CODES,
         fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),

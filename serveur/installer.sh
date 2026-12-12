@@ -15,7 +15,7 @@ fi
 
 echo "== 1/5 Logiciels nécessaires"
 sudo apt-get update -qq
-sudo apt-get install -y -qq git python3-flask avahi-daemon sqlite3
+sudo apt-get install -y -qq git python3-flask avahi-daemon sqlite3 python3-pil
 
 echo "== 2/5 Programme (GitHub)"
 if [ -d "$DOSSIER/.git" ]; then

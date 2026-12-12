@@ -256,6 +256,38 @@ class InventaireStore(private val dossier: File) {
     private val fichierEmplAjouts = File(dossier, "emplacements_ajouts.txt")
     private val fichierEmplSuppressions = File(dossier, "emplacements_suppressions.txt")
     private val reperePremierEnvoi = File(dossier, "emplacements_synchro.ok")
+    // Site de chaque emplacement (« nom<TAB>magasin|depot »), tenu par le serveur ; ajouts du téléphone en attente compris
+    private val fichierSites = File(dossier, "emplacements_sites.txt")
+
+    private var cacheSites: Map<String, String>? = null
+
+    @Synchronized
+    fun sites(): Map<String, String> = cacheSites ?: lireLignes(fichierSites).mapNotNull { l ->
+        val p = l.split('\t'); if (p.size == 2 && p[0].isNotBlank()) p[0] to p[1] else null }.toMap()
+        .also { cacheSites = it }
+
+    @Synchronized
+    private fun ecrireSites(m: Map<String, String>) {
+        fichierSites.writeText(m.entries.joinToString("") { "${it.key}\t${it.value}\n" }, Charsets.UTF_8)
+        cacheSites = m
+    }
+
+    /** Site d'un emplacement (magasin / depot), ou null s'il n'est pas encore connu. */
+    fun siteDe(nom: String): String? {
+        val m = sites()
+        return m[nom] ?: m.entries.firstOrNull { it.key.equals(nom, ignoreCase = true) }?.value
+    }
+
+    @Synchronized
+    fun definirSite(nom: String, site: String) = ecrireSites(sites() + (nom to site))
+
+    /** Sites reçus du serveur (ceux des emplacements ajoutés ici et pas encore envoyés sont gardés). */
+    @Synchronized
+    fun appliquerSitesServeur(serveur: Map<String, String>) {
+        val local = sites()
+        val enAttente = lireLignes(fichierEmplAjouts).mapNotNull { n -> local[n]?.let { n to it } }.toMap()
+        ecrireSites(serveur + enAttente)
+    }
 
     private fun lireLignes(f: File) = if (f.exists()) f.readLines(Charsets.UTF_8).filter { it.isNotBlank() } else emptyList()
     private fun ecrireLignes(f: File, l: List<String>) = f.writeText(l.distinct().joinToString("") { it + "\n" }, Charsets.UTF_8)
@@ -324,11 +356,12 @@ class InventaireStore(private val dossier: File) {
 
     /** Ajoute des emplacements ; retourne le nombre réellement ajoutés (les doublons sont ignorés). */
     @Synchronized
-    fun ajouterEmplacements(noms: List<String>): Int {
+    fun ajouterEmplacements(noms: List<String>, site: String? = null): Int {
         val existants = emplacements()
         val cles = existants.map { it.uppercase(Locale.FRANCE) }.toMutableSet()
         val nouveaux = noms.map { it.trim() }.filter { it.isNotEmpty() && cles.add(it.uppercase(Locale.FRANCE)) }
         if (nouveaux.isNotEmpty()) ecrireEmplacements(existants + nouveaux)
+        if (site != null && nouveaux.isNotEmpty()) ecrireSites(sites() + nouveaux.map { it to site })
         nouveaux.forEach { noterAjout(it) }
         return nouveaux.size
     }
@@ -337,6 +370,7 @@ class InventaireStore(private val dossier: File) {
     @Synchronized
     fun renommerEmplacement(ancien: String, nouveau: String) {
         ecrireEmplacements(emplacements().map { if (it == ancien) nouveau.trim() else it })
+        siteDe(ancien)?.let { definirSite(nouveau.trim(), it) }
         noterSuppression(ancien)
         noterAjout(nouveau.trim())
         val liste = lire()

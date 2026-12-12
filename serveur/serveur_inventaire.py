@@ -319,6 +319,13 @@ def initialiser():
         c.execute("ALTER TABLE articles ADD COLUMN taux_tva REAL")
     if "taux_tva" not in [r[1] for r in c.execute("PRAGMA table_info(ventes_lignes)")]:
         c.execute("ALTER TABLE ventes_lignes ADD COLUMN taux_tva REAL")
+    # Site de chaque emplacement : magasin ou dépôt (choisi au lancement de l'appli d'inventaire)
+    if "site" not in [r[1] for r in c.execute("PRAGMA table_info(emplacements)")]:
+        c.execute("ALTER TABLE emplacements ADD COLUMN site TEXT NOT NULL DEFAULT 'depot'")
+        caisse = c.execute("SELECT valeur FROM reglages WHERE cle = 'emplacement_caisse'").fetchone()
+        if caisse and caisse[0]:
+            c.execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (caisse[0],))
+            c.execute("UPDATE emplacements SET site = 'magasin' WHERE nom = ?", (caisse[0],))
     if nouvelle_table:
         # Première fois : on crée les fiches à partir des saisies déjà reçues (la plus récente l'emporte)
         maintenant_ms = int(time.time() * 1000)
@@ -436,8 +443,20 @@ def transferer(ref, source, destination, q):
     return True, message
 
 
-def liste_emplacements():
+def liste_emplacements(site=None):
+    if site:
+        return sorted((r[0] for r in db().execute("SELECT nom FROM emplacements WHERE site = ?", (site,))),
+                      key=cle_naturelle)
     return sorted((r[0] for r in db().execute("SELECT nom FROM emplacements")), key=cle_naturelle)
+
+
+def sites_emplacements():
+    """{emplacement: 'magasin' | 'depot'} pour les téléphones et la page web."""
+    return {r[0]: r[1] for r in db().execute("SELECT nom, site FROM emplacements")}
+
+
+def site_valide(v, defaut="depot"):
+    return v if v in ("magasin", "depot") else defaut
 
 
 def harmoniser_categories():
@@ -656,21 +675,23 @@ def api_articles():
                    categories=liste_categories(),
                    recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
                                  "demande": r["demande"], "motif": r["motif"]} for r in recomptages_ouverts()],
-                   emplacements=liste_emplacements(), renommages=renommages)
+                   emplacements=liste_emplacements(), sites=sites_emplacements(), renommages=renommages)
 
 
 @app.post("/api/emplacements")
 def api_emplacements():
     """Le téléphone envoie les emplacements qu'il a ajoutés / supprimés ; réponse : la liste complète."""
     d = request.get_json(force=True, silent=True) or {}
+    sites = d.get("sites") if isinstance(d.get("sites"), dict) else {}
     for nom in d.get("suppressions", []):
         db().execute("DELETE FROM emplacements WHERE nom = ?", (str(nom).strip(),))
     for nom in d.get("ajouts", []):
         n = str(nom).strip()[:60]
         if n:
-            db().execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (n,))
+            db().execute("INSERT OR IGNORE INTO emplacements (nom, site) VALUES (?, ?)",
+                         (n, site_valide(sites.get(str(nom)) or sites.get(n))))
     db().commit()
-    return jsonify(ok=True, emplacements=liste_emplacements())
+    return jsonify(ok=True, emplacements=liste_emplacements(), sites=sites_emplacements())
 
 
 @app.delete("/api/saisies/<ident>")
@@ -1978,6 +1999,7 @@ PAGE_EMPLACEMENTS = """
    <h3>Ajouter</h3>
    <p class="nom">Un emplacement par ligne (vous pouvez en coller plusieurs d'un coup).</p>
    <form method="post" action="/emplacements/ajouter">
+    <label style="font-size:14px">Site : <select name="site"><option value="depot">🏭 Dépôt</option><option value="magasin">🏪 Magasin</option></select></label>
     <textarea name="noms" rows="4" style="width:100%;box-sizing:border-box;font-size:15px;padding:6px;border:1px solid #b9c4d2;border-radius:6px"
       placeholder="A-1&#10;A-2&#10;Réserve"></textarea>
     <button class="petit plein" style="margin-top:6px">+ Ajouter</button>
@@ -1991,13 +2013,21 @@ PAGE_EMPLACEMENTS = """
     <input name="de" type="number" min="0" placeholder="De" style="width:70px" required>
     <input name="a" type="number" min="0" placeholder="À" style="width:70px" required>
     <label style="font-size:14px"><input type="checkbox" name="zeros"> 01, 02…</label>
+    <select name="site"><option value="depot">🏭 Dépôt</option><option value="magasin">🏪 Magasin</option></select>
     <button class="petit plein">Créer</button>
    </form>
   </div>
  </div>
- <table><tr><th>Emplacement</th><th>Saisies (inventaire en cours)</th><th>Articles rangés ici</th><th>Renommer</th><th></th></tr>
+ <p class="nom">Au lancement de l'appli d'inventaire (téléphone ou web), on choisit <b>Magasin</b> ou <b>Dépôt</b> :
+  seuls les emplacements de ce site sont proposés. Les rapports de gestion utilisent aussi ce classement.</p>
+ <table><tr><th>Emplacement</th><th>Site</th><th>Saisies (inventaire en cours)</th><th>Articles rangés ici</th><th>Renommer</th><th></th></tr>
  {% for e in liste %}<tr>
-  <td><b>{{ e.nom }}</b></td><td class="n">{{ e.saisies }}</td><td class="n">{{ e.articles }}</td>
+  <td><b>{{ e.nom }}</b>{% if e.nom == caisse %} <span class="puce">caisse</span>{% endif %}</td>
+  <td><form method="post" action="/emplacements/site" style="margin:0"><input type="hidden" name="nom" value="{{ e.nom }}">
+    <select name="site" onchange="this.form.submit()" {{ 'disabled title="L’emplacement de la caisse est toujours au magasin"' if e.nom == caisse else '' }}>
+     <option value="depot" {{ 'selected' if e.site == 'depot' else '' }}>🏭 Dépôt</option>
+     <option value="magasin" {{ 'selected' if e.site == 'magasin' else '' }}>🏪 Magasin</option></select></form></td>
+  <td class="n">{{ e.saisies }}</td><td class="n">{{ e.articles }}</td>
   <td><form method="post" action="/emplacements/renommer" class="ligne-cat">
     <input type="hidden" name="ancien" value="{{ e.nom }}">
     <input name="nouveau" value="{{ e.nom }}" required maxlength="60" style="width:150px">
@@ -2005,7 +2035,7 @@ PAGE_EMPLACEMENTS = """
   <td><form method="post" action="/emplacements/supprimer" onsubmit="return confirm(this.dataset.msg);"
        data-msg="Retirer « {{ e.nom }} » de la liste ?&#10;Les saisies déjà faites à cet emplacement ne changent pas.">
     <input type="hidden" name="nom" value="{{ e.nom }}"><button class="petit rouge">Supprimer</button></form></td>
- </tr>{% else %}<tr><td colspan="5">Aucun emplacement défini : ajoutez-en ci-dessus.</td></tr>{% endfor %}
+ </tr>{% else %}<tr><td colspan="6">Aucun emplacement défini : ajoutez-en ci-dessus.</td></tr>{% endfor %}
  </table>
  {% if hors_liste %}<p class="nom">Emplacements utilisés dans l'inventaire en cours mais absents de la liste :
   {{ hors_liste|join(", ") }}.
@@ -2026,26 +2056,41 @@ def emplacements():
         "SELECT emplacement, COUNT(*) FROM articles WHERE emplacement != '' GROUP BY emplacement")}
     connus = {n.lower() for n in noms}
     hors_liste = sorted((e for e in saisies if e and e.lower() not in connus), key=cle_naturelle)
-    liste = [{"nom": n, "saisies": saisies.get(n, 0), "articles": articles.get(n, 0)} for n in noms]
+    sites = sites_emplacements()
+    liste = [{"nom": n, "site": sites.get(n, "depot"), "saisies": saisies.get(n, 0), "articles": articles.get(n, 0)}
+             for n in noms]
+    liste.sort(key=lambda e: (e["site"] != "magasin", cle_naturelle(e["nom"])))
     return render_template_string(
         entete("Emplacements", "emplacements") + PAGE_EMPLACEMENTS, liste=liste, hors_liste=hors_liste,
+        caisse=reglage("emplacement_caisse"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
     )
 
 
-def ajouter_emplacements(noms):
+def ajouter_emplacements(noms, site="depot"):
     n = 0
     for nom in noms:
         nom = nom.strip()[:60]
         if nom:
-            n += db().execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (nom,)).rowcount
+            n += db().execute("INSERT OR IGNORE INTO emplacements (nom, site) VALUES (?, ?)",
+                              (nom, site_valide(site))).rowcount
     db().commit()
     return n
 
 
+@app.post("/emplacements/site")
+def emplacements_site():
+    nom, site = request.form.get("nom") or "", site_valide(request.form.get("site"))
+    if nom == reglage("emplacement_caisse"):
+        site = "magasin"
+    db().execute("UPDATE emplacements SET site = ? WHERE nom = ?", (site, nom))
+    db().commit()
+    return redirect(url_for("emplacements", ok=f"« {nom} » : {SITES[site].lower()} ✓"))
+
+
 @app.post("/emplacements/ajouter")
 def emplacements_ajouter():
-    n = ajouter_emplacements((request.form.get("noms") or "").splitlines())
+    n = ajouter_emplacements((request.form.get("noms") or "").splitlines(), request.form.get("site"))
     return redirect(url_for("emplacements", ok=f"{n} emplacement(s) ajouté(s) ✓"))
 
 
@@ -2060,7 +2105,7 @@ def emplacements_serie():
         return redirect(url_for("emplacements", err="Numéros invalides (500 emplacements maximum par série)."))
     prefixe = f.get("prefixe") or ""
     noms = [prefixe + (str(i).zfill(2) if f.get("zeros") else str(i)) for i in range(de, a + 1)]
-    n = ajouter_emplacements(noms)
+    n = ajouter_emplacements(noms, f.get("site"))
     return redirect(url_for("emplacements", ok=f"{n} emplacement(s) ajouté(s) : {noms[0]} … {noms[-1]} ✓"))
 
 
@@ -2074,8 +2119,11 @@ def emplacements_renommer():
         return redirect(url_for("emplacements"))
     inv = inventaire_actif()
     c = db()
+    site = (c.execute("SELECT site FROM emplacements WHERE nom = ?", (ancien,)).fetchone() or ["depot"])[0]
     c.execute("DELETE FROM emplacements WHERE nom = ?", (ancien,))
-    c.execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (nouveau,))
+    c.execute("INSERT OR IGNORE INTO emplacements (nom, site) VALUES (?, ?)", (nouveau, site))
+    if ancien == reglage("emplacement_caisse"):
+        ecrire_reglage("emplacement_caisse", nouveau)
     c.execute("UPDATE saisies SET emplacement = ? WHERE emplacement = ? AND inventaire = ?", (nouveau, ancien, inv["id"]))
     c.execute("UPDATE articles SET emplacement = ?, modifie = ? WHERE emplacement = ?",
               (nouveau, int(time.time() * 1000), ancien))
@@ -2227,7 +2275,7 @@ def api_mobile():
         c["ids"].append(r[0])
     return jsonify(
         inventaire=inv["nom"], inventaire_id=inv["id"], articles=articles, emplacements=liste_emplacements(),
-        categories=liste_categories(), comptes=comptes,
+        sites=sites_emplacements(), categories=liste_categories(), comptes=comptes,
         recomptages=[{"id": r["id"], "reference": r["reference"], "emplacement": r["emplacement"],
                       "motif": r["motif"]} for r in recomptages_ouverts()],
     )
@@ -2252,8 +2300,13 @@ def site_demande():
 
 
 def site_de(empl, magasin):
-    """Le magasin = l'emplacement de la caisse ; tous les autres emplacements forment le dépôt."""
-    return "magasin" if (magasin and empl == magasin) else "depot"
+    """Site d'un emplacement : celui choisi dans Emplacements (l'emplacement de la caisse est toujours au magasin ;
+    un emplacement inconnu de la liste compte au dépôt)."""
+    if magasin and empl == magasin:
+        return "magasin"
+    if "carte_sites" not in g:
+        g.carte_sites = {nom.lower(): site for nom, site in db().execute("SELECT nom, site FROM emplacements")}
+    return g.carte_sites.get((empl or "").lower(), "depot")
 
 
 def emplacement_des_ventes():
@@ -2513,8 +2566,8 @@ PAGE_RAPPORT = """
   <a class="petit" style="text-decoration:none" href="/rapport/stock.csv{{ '?site=' ~ r.site if r.site else '' }}">⬇ Stock valorisé (CSV)</a>
  </form>
 
- {% if r.site == 'magasin' and not r.magasin %}<p class="avert pas-imprime" style="margin:-6px 0 14px">⚠ L'emplacement du magasin
-  n'est pas défini (<a class="lien" href="/maintenance#caisse">Maintenance → Caisse</a>) : tout le stock est compté au dépôt.</p>{% endif %}
+ {% if r.site == 'magasin' and not r.emplacements_site %}<p class="avert pas-imprime" style="margin:-6px 0 14px">⚠ Aucun emplacement
+  n'est rattaché au magasin : choisissez le site de chaque emplacement dans <a class="lien" href="/emplacements">Emplacements</a>.</p>{% endif %}
  {% if not soc.nom %}<p class="avert pas-imprime" style="margin:-6px 0 14px">🏢 Les coordonnées de la société (en-tête du rapport) se
   remplissent dans <a class="lien" href="/maintenance#societe">Maintenance → Société</a>.</p>{% endif %}
  <div class="feuille">
@@ -2522,7 +2575,7 @@ PAGE_RAPPORT = """
    <div>
     <h1>Rapport de gestion{% if r.site == 'magasin' %} — Magasin{% elif r.site == 'depot' %} — Dépôt{% endif %}</h1>
     <div style="font-size:16px">Période du <b>{{ du_fr }}</b> au <b>{{ au_fr }}</b></div>
-    <div class="soc" style="margin-top:6px">Établi le {{ genere }} · {% if r.site == 'magasin' %}emplacement « {{ r.magasin or '—' }} » (caisse)
+    <div class="soc" style="margin-top:6px">Établi le {{ genere }} · {% if r.site == 'magasin' %}{{ r.emplacements_site|length }} emplacement(s) : {{ r.emplacements_site[:12]|join(', ') }}
      {%- elif r.site == 'depot' %}{{ r.emplacements_site|length }} emplacement(s) : {{ r.emplacements_site[:12]|join(', ') }}{% if r.emplacements_site|length > 12 %} …{% endif %}
      {%- else %}ventes de la caisse et stock du serveur d'inventaire{% endif %}</div>
    </div>
@@ -2676,7 +2729,7 @@ PAGE_RAPPORT = """
    Coût d'achat et marge : pièces vendues × prix d'achat actuel de la fiche article. Stock : dernier comptage
    d'inventaire ± ventes et transferts enregistrés depuis, valorisé au prix d'achat de la fiche, à la date d'établissement du rapport.
    Les ventes hors caisse (factures, ventes en gros) ne sont pas incluses.
-   {% if r.site %}<br><b>Sites.</b> Magasin : l'emplacement de la caisse (« {{ r.magasin or '—' }} ») ; dépôt : tous les autres emplacements.
+   {% if r.site %}<br><b>Sites.</b> Chaque emplacement est rattaché au magasin ou au dépôt (page Emplacements) ; la caisse vend depuis « {{ r.magasin or '—' }} ».
    Les ventes sont attribuées au site d'où le stock est sorti ; seuls les transferts entre le dépôt et le magasin sont comptés
    (les déplacements entre emplacements du dépôt sont ignorés).{% endif %}
   </div>
@@ -4823,6 +4876,10 @@ def maintenance_tva():
 def maintenance_caisse():
     empl = (request.form.get("emplacement") or "").strip()[:60]
     ecrire_reglage("emplacement_caisse", empl)
+    if empl:  # l'emplacement de la caisse est au magasin
+        db().execute("INSERT OR IGNORE INTO emplacements (nom) VALUES (?)", (empl,))
+        db().execute("UPDATE emplacements SET site = 'magasin' WHERE nom = ?", (empl,))
+        db().commit()
     return redirect(url_for("maintenance", ok=f"Emplacement de la caisse : {empl or '(non défini)'} ✓"))
 
 

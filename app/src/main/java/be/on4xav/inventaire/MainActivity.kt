@@ -114,6 +114,7 @@ class MainActivity : AppCompatActivity() {
     private var emplCourant = ""
     private var recomptageEnCours: Recomptage? = null  // demande de recomptage en train d'être faite
     private var dernierEmplacement = ""
+    private var siteCourant: String? = null   // magasin ou depot : demandé à chaque lancement
     private var modeTexteArticle = false
     private var modeTexteEmplacement = false
     private var uniteCourante = Entree.PIECE
@@ -255,12 +256,15 @@ class MainActivity : AppCompatActivity() {
         b.etape2.setOnClickListener { if (etape > 2) refaireEtape(2) }
 
         // --- page accueil
-        b.btnAccueilInventaire.setOnClickListener { afficherPage(Page.SCAN) }
+        b.btnAccueilInventaire.setOnClickListener {
+            if (siteCourant == null) choisirSite { afficherPage(Page.SCAN) } else afficherPage(Page.SCAN)
+        }
         b.btnAccueilEmplacements.setOnClickListener { afficherPage(Page.EMPLACEMENTS) }
         b.btnAccueilListe.setOnClickListener { afficherPage(Page.LISTE) }
         b.btnAccueilRecomptages.setOnClickListener { choisirRecomptage() }
         b.btnAccueilSynchro.setOnClickListener { lancerSynchro(manuel = true) }
         b.btnAccueilReglages.setOnClickListener { reglages() }
+        b.btnAccueilSite.setOnClickListener { choisirSite() }
 
         // --- page emplacements
         adaptateurEmplacements = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
@@ -303,8 +307,61 @@ class MainActivity : AppCompatActivity() {
 
         rafraichirListe()
         listeOuverte = true // l'appli démarre sur l'accueil
+        // après une rotation d'écran on garde le site ; au lancement, on le demande
+        if (savedInstanceState != null) siteCourant = prefs.getString(CLE_SITE, null)
         allerEtape(1)
         afficherPage(Page.ACCUEIL)
+        majSite()
+        if (siteCourant == null) choisirSite()
+    }
+
+    // ---------- Site de l'inventaire (magasin / dépôt) ----------
+
+    private fun nomSite(s: String?) = when (s) { "magasin" -> "🏪 Magasin"; "depot" -> "🏭 Dépôt"; else -> "—" }
+
+    /** L'emplacement est-il proposé sur le site choisi ? (site inconnu = proposé partout) */
+    private fun duSite(empl: String): Boolean {
+        val s = siteCourant ?: return true
+        return store.siteDe(empl)?.let { it == s } ?: true
+    }
+
+    private fun majSite() {
+        b.btnAccueilSite.text = if (siteCourant == null) "📍   Choisir le site"
+        else "📍   Inventaire au ${nomSite(siteCourant).substringAfter(' ').lowercase(Locale.FRANCE)}  (changer)"
+    }
+
+    private fun choisirSite(ensuite: (() -> Unit)? = null) {
+        val cles = listOf("magasin", "depot")
+        val dernier = prefs.getString(CLE_SITE, null)
+        val adaptateur = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, cles.map { nomSite(it) }) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
+                (super.getView(position, convertView, parent) as android.widget.TextView).apply {
+                    textSize = 26f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setPadding(48, 44, 48, 44)
+                    setBackgroundColor(if (cles[position] == dernier) 0xFFE3EBF7.toInt() else 0)
+                }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Où faites-vous l'inventaire ?")
+            .setCancelable(false)
+            .setAdapter(adaptateur) { _, i ->
+                siteCourant = cles[i]
+                prefs.edit().putString(CLE_SITE, cles[i]).apply()
+                // l'emplacement mémorisé appartient à l'autre site : on l'oublie
+                if (emplCourant.isNotEmpty() && !duSite(emplCourant)) emplCourant = ""
+                if (dernierEmplacement.isNotEmpty() && !duSite(dernierEmplacement)) dernierEmplacement = ""
+                // un seul emplacement sur ce site : il est proposé d'office
+                val ici = store.emplacements().filter { e -> store.siteDe(e) == cles[i] }
+                if (ici.size == 1) { dernierEmplacement = ici[0]; if (etape == 1) emplCourant = ici[0] }
+                prefs.edit().putString(CLE_DERNIER_EMPL, dernierEmplacement).apply()
+                majSite()
+                if (etape == 1) allerEtape(1)
+                rafraichirListe()
+                Toast.makeText(this, nomSite(cles[i]), Toast.LENGTH_SHORT).show()
+                ensuite?.invoke()
+            }
+            .show()
     }
 
     /** Revient à une étape déjà faite avec le champ vide, pour saisir une autre valeur. */
@@ -350,18 +407,20 @@ class MainActivity : AppCompatActivity() {
         adaptateurEmplacements.clear()
         adaptateurEmplacements.addAll(listeEmplacementsAffichee.map { e ->
             val n = compte[e] ?: 0
-            if (n > 0) "$e      ($n saisie${if (n > 1) "s" else ""})" else e
+            val s = when (store.siteDe(e)) { "magasin" -> "🏪 "; "depot" -> "🏭 "; else -> "" }
+            s + if (n > 0) "$e      ($n saisie${if (n > 1) "s" else ""})" else e
         })
         adaptateurEmplacements.notifyDataSetChanged()
         b.infoEmplacements.text = if (listeEmplacementsAffichee.isEmpty())
             "Aucun emplacement préparé. Ajoutez-les ici avant l'inventaire : ils seront proposés à l'étape ① Emplacement."
-        else "${listeEmplacementsAffichee.size} emplacement(s) — touchez une ligne pour renommer ou supprimer"
+        else "${listeEmplacementsAffichee.size} emplacement(s) — touchez une ligne pour renommer ou supprimer" +
+            (siteCourant?.let { "\nLes nouveaux sont ajoutés au ${nomSite(it).substringAfter(' ').lowercase(Locale.FRANCE)}." } ?: "")
     }
 
     private fun ajouterEmplacementSaisi() {
         val nom = b.nouvelEmplacement.text?.toString()?.trim().orEmpty()
         if (nom.isEmpty()) return
-        if (store.ajouterEmplacements(listOf(nom)) == 0)
+        if (store.ajouterEmplacements(listOf(nom), siteCourant ?: "depot") == 0)
             Toast.makeText(this, "« $nom » existe déjà", Toast.LENGTH_SHORT).show()
         else Toast.makeText(this, "✔ $nom ajouté", Toast.LENGTH_SHORT).show()
         b.nouvelEmplacement.setText("")
@@ -395,7 +454,7 @@ class MainActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 val noms = (n1..n2).map { n -> p + if (zeros.isChecked) n.toString().padStart(2, '0') else n.toString() }
-                val ajoutes = store.ajouterEmplacements(noms)
+                val ajoutes = store.ajouterEmplacements(noms, siteCourant ?: "depot")
                 Toast.makeText(this, "✔ $ajoutes emplacement(s) ajouté(s) : ${noms.first()} … ${noms.last()}",
                     Toast.LENGTH_LONG).show()
                 rafraichirEmplacements()
@@ -467,7 +526,7 @@ class MainActivity : AppCompatActivity() {
 
         when (n) {
             1 -> {
-                b.titreEtape.text = "① Emplacement"
+                b.titreEtape.text = if (siteCourant == null) "① Emplacement" else "① Emplacement — ${nomSite(siteCourant)}"
                 b.champLayout.hint = "Emplacement (rayon, étagère…)"
                 b.champ.setText(emplCourant, false)
                 suggestions.remplacer(emplacementsConnus())
@@ -554,9 +613,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Emplacements déjà utilisés ou notés comme emplacement habituel sur les fiches. */
     private fun emplacementsConnus(): List<Suggestion> {
-        val prepares = store.emplacements()
+        val tous = store.emplacements()
+        val prepares = tous.filter { duSite(it) }   // seulement ceux du site choisi (magasin / dépôt)
         val autres = (entrees.map { it.emplacement } + store.fiches().values.map { it.emplacement })
-            .filter { it.isNotBlank() && it !in prepares }.distinct().sortedWith(ordreNaturel)
+            .filter { it.isNotBlank() && it !in tous && duSite(it) }.distinct().sortedWith(ordreNaturel)
         val compte = entrees.groupingBy { it.emplacement }.eachCount()
         return (prepares + autres).map { e ->
             val n = compte[e] ?: 0
@@ -592,9 +652,13 @@ class MainActivity : AppCompatActivity() {
     /** Emplacement de la liste (avec son orthographe) ; s'il n'existe pas encore, il est créé (et envoyé au serveur). */
     private fun emplacementConnuOuCree(v: String): String {
         if (v.isEmpty()) return v
-        store.emplacements().firstOrNull { it.equals(v, ignoreCase = true) }?.let { return it }
-        store.ajouterEmplacements(listOf(v))
-        Toast.makeText(this, "📍 Nouvel emplacement « $v » créé", Toast.LENGTH_SHORT).show()
+        store.emplacements().firstOrNull { it.equals(v, ignoreCase = true) }?.let {
+            if (!duSite(it)) Toast.makeText(this, "⚠ « $it » est un emplacement du " +
+                nomSite(store.siteDe(it)).substringAfter(' ').lowercase(Locale.FRANCE), Toast.LENGTH_LONG).show()
+            return it
+        }
+        store.ajouterEmplacements(listOf(v), siteCourant ?: "depot")
+        Toast.makeText(this, "📍 Nouvel emplacement « $v » créé (${nomSite(siteCourant ?: "depot")})", Toast.LENGTH_SHORT).show()
         lancerSynchro()
         return v
     }
@@ -1057,7 +1121,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Recomptages demandés par le serveur ----------
 
     private fun choisirRecomptage() {
-        val liste = store.recomptagesAFaire()
+        val liste = store.recomptagesAFaire().filter { duSite(it.emplacement) }
         if (liste.isEmpty()) { rafraichirListe(); return }
         val lignes = liste.map { r ->
             val nom = store.fiche(r.reference)?.nom?.takeIf { it.isNotEmpty() }?.let { " — $it" } ?: ""
@@ -1309,9 +1373,9 @@ class MainActivity : AppCompatActivity() {
         b.compteur.text = "v$version — $resume — $valeur — $ligneSynchro"
         b.compteurListe.text = "$resume\n$valeur\n$ligneSynchro"
         b.btnListe.text = "Liste (${affichees.size})"
-        b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().size} emplacement(s) préparé(s) · " +
+        b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().count { duSite(it) }} emplacement(s) ici · " +
             "${store.fiches().size} article(s) connu(s)"
-        val aRecompter = store.recomptagesAFaire().size
+        val aRecompter = store.recomptagesAFaire().count { duSite(it.emplacement) }
         b.btnAccueilRecomptages.visibility = if (aRecompter > 0) View.VISIBLE else View.GONE
         b.btnAccueilRecomptages.text = "⚠   À recompter ($aRecompter)"
         b.accueilVersion.text = "v$version — $ligneSynchro"
@@ -1665,5 +1729,6 @@ class MainActivity : AppCompatActivity() {
         private const val CLE_MODE_EMPL = "mode_texte_emplacement_v2"
         private const val CLE_UNITE = "unite"
         private const val CLE_CAT_ACTIVE = "categorie_active"
+        private const val CLE_SITE = "site_inventaire"
     }
 }

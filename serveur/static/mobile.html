@@ -29,6 +29,10 @@ main{padding:12px 12px calc(110px + env(safe-area-inset-bottom));max-width:640px
 .gros-bouton.principal{background:var(--bleu);color:#fff}
 .gros-bouton.alerte{background:var(--rouge);color:#fff}
 .gros-bouton small{display:block;font-weight:500;font-size:14px;opacity:.8}
+.gros-bouton.site{background:#fff8e6;border:2px solid #f0d48a;color:#7a5200;padding:14px 18px}
+.choix-site{display:flex;flex-direction:column;gap:12px;margin-top:10px}
+.choix-site button{font-size:24px;font-weight:800;padding:26px 18px;border-radius:16px;border:3px solid #c9d6e8;background:#fff;color:var(--bleu)}
+.choix-site button.dernier{border-color:var(--bleu);background:#e3ebf7}
 .etapes{display:flex;gap:6px;margin-bottom:12px}
 .etape{flex:1;background:#fff;border-radius:12px;padding:8px 6px;text-align:center;box-shadow:var(--ombre);border:2px solid transparent;min-width:0}
 .etape b{display:block;font-size:12px;color:var(--gris);text-transform:uppercase;letter-spacing:.03em}
@@ -91,6 +95,7 @@ input.champ:focus{outline:none;border-color:var(--bleu)}
  <!-- Accueil -->
  <section class="page active" id="p-accueil">
   <div class="etat" id="etat-inv">Chargement…</div>
+  <button class="gros-bouton site" id="btn-site"><span class="ic">📍</span><span><span id="site-nom">Choisir le site</span><small>Toucher pour changer d'endroit</small></span></button>
   <button class="gros-bouton alerte cache" id="btn-recomptages"><span class="ic">⚠</span><span>À recompter <small id="nb-recomptages"></small></span></button>
   <button class="gros-bouton principal" id="btn-inventaire"><span class="ic">📦</span><span>Faire l'inventaire<small>Emplacement → article → quantité</small></span></button>
   <button class="gros-bouton" id="btn-mes-saisies"><span class="ic">📋</span><span>Mes saisies<small id="nb-mes-saisies"></small></span></button>
@@ -171,6 +176,10 @@ let mesSaisies = stock.get("mes_saisies", []);     // historique de cet appareil
 let faitsRecomptage = stock.get("recomptages_faits", []);
 let appareil = stock.get("appareil", /iPhone/.test(navigator.userAgent) ? "iPhone" : "Navigateur");
 let etape = 1, empl = "", ref = "", unite = "piece", recomptage = null, photo = null, enligne = true;
+let site = null;   // magasin ou dépôt : choisi à chaque lancement
+const SITES = {magasin: "🏪 Magasin", depot: "🏭 Dépôt"};
+const siteDe = e => (D.sites || {})[e] || null;   // null = pas encore connu du serveur : proposé partout
+const emplacementsDuSite = () => D.emplacements.filter(e => !site || !siteDe(e) || siteDe(e) === site);
 
 function toast(t, ms) { const e = $("toast"); e.textContent = t; e.classList.add("visible");
   clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("visible"), ms || 2500); }
@@ -228,7 +237,8 @@ function afficher(page) {
   window.scrollTo(0, 0);
 }
 function majAccueil() {
-  $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${D.emplacements.length} emplacements`
+  $("site-nom").textContent = site ? "Inventaire au " + SITES[site].replace(/^\S+ /, "").toLowerCase() : "Choisir le site";
+  $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${emplacementsDuSite().length} emplacement(s) ici`
                                       : "⚠ Raspberry injoignable — vérifiez le Wi-Fi";
   $("etat-inv").className = "etat" + (enligne ? "" : " mauvais");
   if ($("p-accueil").classList.contains("active")) $("titre").textContent = D.inventaire || "Inventaire";
@@ -239,7 +249,25 @@ function majAccueil() {
   $("etat-synchro").textContent = enAttente.length ? `${enAttente.length} saisie(s) en attente d'envoi` : (enligne ? "Tout est envoyé ✓" : "Hors ligne");
   $("nom-appareil").textContent = appareil;
 }
-const recomptagesAFaire = () => (D.recomptages || []).filter(r => !faitsRecomptage.includes(r.id));
+const recomptagesAFaire = () => (D.recomptages || []).filter(r => !faitsRecomptage.includes(r.id)
+  && (!site || !siteDe(r.emplacement) || siteDe(r.emplacement) === site));
+
+// ---------------------------------------------------------------- site (magasin / dépôt)
+function choisirSite(ensuite) {
+  const dernier = stock.get("site", "");
+  fenetre(`<h3>Où faites-vous l'inventaire ?</h3>
+    <div class="choix-site">${Object.entries(SITES).map(([k, v]) =>
+      `<button data-site="${k}" class="${k === dernier ? "dernier" : ""}">${v}</button>`).join("")}</div>`);
+  $("fenetre").querySelectorAll("[data-site]").forEach(b => b.onclick = () => {
+    site = b.dataset.site; stock.set("site", site); fermer();
+    if (empl && siteDe(empl) && siteDe(empl) !== site) empl = "";
+    const ici = emplacementsDuSite();
+    if (ici.length === 1) empl = ici[0];   // un seul emplacement sur ce site : déjà choisi
+    majAccueil();
+    toast(SITES[site] + (empl ? " · 📍 " + empl : ""));
+    if (ensuite) ensuite();
+  });
+}
 
 // ---------------------------------------------------------------- étapes
 function allerEtape(n) {
@@ -276,7 +304,7 @@ function montrerSuggestions() {
   const q = norm($("champ").value), box = $("suggestions");
   let html = "";
   if (etape === 1) {
-    const liste = D.emplacements.filter(e => !q || norm(e).includes(q)).slice(0, 60);
+    const liste = emplacementsDuSite().filter(e => !q || norm(e).includes(q)).slice(0, 60);
     html = liste.map(e => `<button class="sugg" data-v="${echapper(e)}">📍 ${echapper(e)}</button>`).join("");
     const v = $("champ").value.trim();
     if (v && !D.emplacements.some(e => e.toLowerCase() === v.toLowerCase()))
@@ -314,12 +342,15 @@ async function suivant() {
     const v = $("champ").value.trim();
     if (!v) { toast("Tapez ou choisissez un emplacement"); return; }
     const connu = D.emplacements.find(e => e.toLowerCase() === v.toLowerCase());
-    if (connu) empl = connu;
-    else {   // nouvel emplacement : créé tout de suite
-      empl = v; D.emplacements.push(v);
+    if (connu) {
+      empl = connu;
+      if (site && siteDe(connu) && siteDe(connu) !== site)
+        toast(`⚠ « ${connu} » est un emplacement du ${SITES[siteDe(connu)].replace(/^\S+ /, "").toLowerCase()}`, 4000);
+    } else {   // nouvel emplacement : créé tout de suite, sur le site choisi
+      empl = v; D.emplacements.push(v); D.sites = D.sites || {}; D.sites[v] = site || "depot";
       try { await fetch("/api/emplacements", {method: "POST", headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({ajouts: [v], suppressions: []})}); } catch (e) {}
-      toast(`📍 Nouvel emplacement « ${v} » créé`);
+              body: JSON.stringify({ajouts: [v], suppressions: [], sites: {[v]: site || "depot"}})}); } catch (e) {}
+      toast(`📍 Nouvel emplacement « ${v} » créé (${SITES[site || "depot"]})`);
     }
     allerEtape(2);
   } else if (etape === 2) {
@@ -537,7 +568,9 @@ $("liste").addEventListener("click", e => {
 });
 
 // ---------------------------------------------------------------- accueil
-$("btn-inventaire").addEventListener("click", () => { afficher("p-saisie"); allerEtape(empl ? 2 : 1); });
+function demarrerInventaire() { afficher("p-saisie"); allerEtape(empl ? 2 : 1); }
+$("btn-inventaire").addEventListener("click", () => site ? demarrerInventaire() : choisirSite(demarrerInventaire));
+$("btn-site").addEventListener("click", () => choisirSite());
 $("btn-mes-saisies").addEventListener("click", () => { afficher("p-liste"); dessinerListe(); });
 $("btn-synchro").addEventListener("click", () => synchroniser(true));
 $("btn-recomptages").addEventListener("click", choisirRecomptage);
@@ -552,7 +585,7 @@ $("btn-nom").addEventListener("click", () => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) synchroniser(false); });
 
 majAccueil();
-synchroniser(false);
+synchroniser(false).then(() => { if (!site) choisirSite(); });
 </script>
 </body>
 </html>

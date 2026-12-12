@@ -162,6 +162,7 @@ class Synchro(
         val corps = JSONObject()
             .put("ajouts", JSONArray(ajouts))
             .put("suppressions", JSONArray(suppressions))
+            .put("sites", JSONObject(store.sites().filterKeys { it in ajouts }))
             .toString()
         if (requete("POST", "$base/api/emplacements", corps) in 200..299) store.emplacementsEnvoyes(ajouts, suppressions)
     }
@@ -214,6 +215,9 @@ class Synchro(
             }
             json.optJSONArray("emplacements")?.let { e ->
                 store.appliquerEmplacementsServeur((0 until e.length()).map { e.optString(it) })
+            }
+            json.optJSONObject("sites")?.let { o ->   // magasin / dépôt de chaque emplacement
+                store.appliquerSitesServeur(o.keys().asSequence().associateWith { o.optString(it) })
             }
             prefs.edit().putLong(CLE_VERSION_ARTICLES, json.optLong("version", depuis)).apply()
         } finally {

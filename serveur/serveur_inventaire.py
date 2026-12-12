@@ -3017,7 +3017,11 @@ PAGE_CAISSE = """
     <button data-t="1">1</button><button data-t="2">2</button><button data-t="3">3</button><button data-t="×" class="gris" title="Quantité × article">×</button>
     <button data-t="0" class="large">0</button><button data-t="-">-</button><button data-t="OK" class="ok-touche">OK</button>
    </div>
-   <div class="pave-aide">Tapez le <b>n° d'article</b> puis <b>OK</b>.<br>Plusieurs pièces : <b>3 × n°</b> puis OK.</div>
+   <div class="pave-droite">
+    <div class="fav-titre">⭐ Favoris <span>les plus vendus · un toucher = ajouté au ticket</span></div>
+    <div id="fav-rapides" class="fav-rapides"></div>
+    <div class="pave-aide">Pavé : tapez le <b>n° d'article</b> puis <b>OK</b> · plusieurs pièces : <b>3 × n°</b> puis OK.</div>
+   </div>
   </div>
   <div id="message" class="pos-message"></div>
   <div class="pos-cats" id="cats"></div>
@@ -3125,7 +3129,7 @@ function dessinerAccueilCats() {
   ARTICLES.forEach(a => { const c = a.categorie || ''; if (!groupes.has(c)) groupes.set(c, []); groupes.get(c).push(a); });
   const cats = [...groupes.keys()].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y, 'fr'));
   const alertes = ARTICLES.filter(enAlerte).length;
-  const fav = FAVORIS.map(f => [ARTICLES.find(a => a.reference === f.reference), f]).filter(x => x[0]);
+  const fav = favEnHaut() ? [] : listeFavoris();
   $('grille').innerHTML = (fav.length ? `<div class="pos-titre">⭐ Favoris — les plus vendus</div>`
       + fav.map(([a, f]) => tuileArticle(a, f)).join('') + `<div class="pos-titre">🗂️ Catégories</div>` : '')
     + cats.map(c => {
@@ -3165,6 +3169,22 @@ function tuileArticle(a, fav) {
      </button>`;
 }
 
+const listeFavoris = () => FAVORIS.map(f => [ARTICLES.find(a => a.reference === f.reference), f]).filter(x => x[0]);
+const favEnHaut = () => !$('pave').classList.contains('cache');
+
+// zone à droite du pavé numérique : les favoris en petites tuiles, toujours visibles
+function dessinerFavRapides() {
+  const fav = listeFavoris();
+  $('fav-rapides').innerHTML = fav.map(([a, f]) =>
+    `<button class="fav-rapide ${stockBas(a) ? 'bas' : ''}" data-ref="${encodeURIComponent(a.reference)}" title="${(a.nom || '').replace(/"/g, '&quot;')}">
+       ${a.photo ? `<img src="${a.photo}" loading="lazy">` : `<span class="fr-ic">${icone(a)}</span>`}
+       <span class="fr-txt"><b>${a.reference}</b><small>${a.nom || ''}</small>
+         <em class="${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</em></span>
+       <span class="fr-badge">${f.epingle ? '★' : '🔥' + f.vendus}</span>
+     </button>`).join('')
+    || '<p class="fav-vide">Les articles les plus vendus apparaîtront ici après les premières ventes.<br>Vous pouvez aussi en épingler : bouton « ★ Gérer les favoris » sous le pavé.</p>';
+}
+
 async function basculerFavori(ref) {
   const ep = !estEpingle(ref);
   try {
@@ -3175,7 +3195,7 @@ async function basculerFavori(ref) {
     if (ep) { if (f) f.epingle = true; else FAVORIS.unshift({reference: ref, vendus: 0, epingle: true}); }
     else if (f) { if (f.vendus) f.epingle = false; else FAVORIS = FAVORIS.filter(x => x.reference !== ref); }
     FAVORIS.sort((x, y) => (y.epingle - x.epingle) || (y.vendus - x.vendus));
-    dessinerGrille();
+    dessinerGrille(); dessinerFavRapides();
   } catch (e) { alert('Favori non enregistré (serveur injoignable ?)'); }
 }
 
@@ -3260,7 +3280,9 @@ function valider_saisie() {
 }
 $('scan').addEventListener('keydown', e => { if (e.key === 'Enter') valider_saisie(); });
 $('pave').addEventListener('click', e => {
-  const t = e.target.closest('button'); if (!t) return;
+  const f = e.target.closest('.fav-rapide');
+  if (f) { ajouter(ARTICLES.find(a => a.reference === decodeURIComponent(f.dataset.ref))); $('scan').focus(); return; }
+  const t = e.target.closest('.pave-touches button'); if (!t) return;
   const c = t.dataset.t, champ = $('scan');
   if (c === 'OK') valider_saisie();
   else if (c === 'C') champ.value = '';
@@ -3273,6 +3295,7 @@ try { if (localStorage.getItem('pave') === 'cache') $('pave').classList.add('cac
 $('bascule-pave').addEventListener('click', () => {
   $('pave').classList.toggle('cache');
   try { localStorage.setItem('pave', $('pave').classList.contains('cache') ? 'cache' : 'visible'); } catch (e) {}
+  dessinerGrille();   // pavé caché : les favoris reviennent dans la grille
 });
 function viderRecherche() {
   $('scan').value = ''; $('message').textContent = ''; dessinerGrille();
@@ -3393,7 +3416,7 @@ $('tr-valider').addEventListener('click', async () => {
     setTimeout(() => { $('voile-transfert').classList.remove('ouvert'); $('scan').focus(); }, 2500);
   } catch (err) { trMessage('✖ ' + err.message, false); $('tr-valider').disabled = false; }
 });
-dessinerCats(); dessinerGrille(); dessinerTicket();
+dessinerCats(); dessinerGrille(); dessinerTicket(); dessinerFavRapides();
 </script>
 </main></body></html>"""
 
@@ -3414,7 +3437,23 @@ STYLE_CAISSE = """<style>
  .pave-touches .gris{background:#f1f4f8;color:var(--gris)}
  .pave-touches .large{grid-column:span 2}
  .pave-touches .ok-touche{background:var(--vert);color:#fff;border-color:var(--vert)}
- .pave-aide{color:var(--gris);font-size:14px;line-height:1.6}
+ .pave-aide{color:var(--gris);font-size:12.5px;line-height:1.5}
+ .pave{align-items:stretch}
+ .pave-droite{flex:1;min-width:280px;display:flex;flex-direction:column;gap:6px}
+ .fav-titre{font-weight:800;color:var(--bleu);font-size:15px} .fav-titre span{font-weight:500;color:var(--gris);font-size:12.5px;margin-left:6px}
+ .fav-rapides{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px;align-content:start;
+   max-height:206px;overflow-y:auto;padding:1px}
+ .fav-rapide{position:relative;display:flex;align-items:center;gap:8px;text-align:left;padding:5px 8px 5px 5px;border-radius:10px;
+   border:1px solid var(--bord);border-left:4px solid #f5b400;background:#fffdf5;cursor:pointer;min-height:56px;font:inherit;color:inherit}
+ .fav-rapide:hover{background:#fff;box-shadow:0 3px 10px #0f172a1f} .fav-rapide:active{transform:scale(.97)}
+ .fav-rapide.bas{border-left-color:var(--orange)}
+ .fav-rapide img,.fr-ic{width:44px;height:44px;flex:none;object-fit:cover;border-radius:8px;background:#eef3fb;display:flex;
+   align-items:center;justify-content:center;font-size:24px}
+ .fr-txt{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+ .fr-txt b{font-size:14px} .fr-txt small{font-size:11.5px;color:var(--gris);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .fr-txt em{font-style:normal;font-weight:700;color:var(--vert);font-size:13px} .fr-txt em.inconnu{color:var(--orange)}
+ .fr-badge{position:absolute;top:3px;right:5px;font-size:10.5px;font-weight:800;color:#7a5200}
+ .fav-vide{color:var(--gris);font-size:13.5px;margin:6px 0}
  .pos-message{min-height:22px;margin-top:8px;font-weight:600;font-size:15px}
  .pos-message.bon{color:var(--vert)} .pos-message.mauvais{color:var(--rouge)}
  .pos-cats{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}

@@ -2262,10 +2262,6 @@ PAGE_DEMARRAGE = """
    <span class="grande-ic">🛒</span><b>Point de vente</b>
    <span>Encaisser une vente, imprimer le ticket</span>
    <em>{{ jour.nb }} vente(s) aujourd'hui · {{ euros(jour.total) }}</em></a>
-  <a class="tuile-accueil inventaire" href="/inventaire">
-   <span class="grande-ic">📦</span><b>Inventaire</b>
-   <span>Suivre le comptage des téléphones, exports</span>
-   <em>{{ inv.nom }} · {{ nb_saisies }} saisie(s)</em></a>
   <a class="tuile-accueil mobile" href="/mobile">
    <span class="grande-ic">📱</span><b>Compter avec un iPhone</b>
    <span>Faire l'inventaire depuis un navigateur (iPhone, tablette, PC)</span>

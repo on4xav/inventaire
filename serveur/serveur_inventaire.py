@@ -2234,10 +2234,32 @@ def api_mobile():
 
 # ---------------------------------------------------------------- rapport pour le comptable
 ONGLETS_RAPPORT = """ <div class=\"onglets-rapport pas-imprime\">
-  <a href=\"/rapport\" class=\"{{ 'actif' if onglet == 'gestion' else '' }}\">📊 Rapport de gestion</a>
+  {% set per = ('du=' ~ du ~ '&au=' ~ au) if du else '' %}
+  <a href=\"/rapport{{ '?' ~ per if per else '' }}\" class=\"{{ 'actif' if onglet == 'gestion' else '' }}\">📊 Gestion (tout)</a>
+  <a href=\"/rapport?site=magasin{{ '&' ~ per if per else '' }}\" class=\"{{ 'actif' if onglet == 'magasin' else '' }}\">🏪 Gestion magasin</a>
+  <a href=\"/rapport?site=depot{{ '&' ~ per if per else '' }}\" class=\"{{ 'actif' if onglet == 'depot' else '' }}\">🏭 Gestion dépôt</a>
   <a href=\"/rapport/inventaire\" class=\"{{ 'actif' if onglet == 'inventaire' else '' }}\">📦 Rapport d'inventaire</a>
  </div>
 """
+
+SITES = {"magasin": "Magasin", "depot": "Dépôt"}
+
+
+def site_demande():
+    """'magasin', 'depot' ou None (tout) d'après ?site=."""
+    s = request.args.get("site", "")
+    return s if s in SITES else None
+
+
+def site_de(empl, magasin):
+    """Le magasin = l'emplacement de la caisse ; tous les autres emplacements forment le dépôt."""
+    return "magasin" if (magasin and empl == magasin) else "depot"
+
+
+def emplacement_des_ventes():
+    """{n° de vente: emplacement d'où le stock est sorti} (d'après les mouvements de vente)."""
+    return {r[0]: r[1] for r in db().execute(
+        "SELECT vente, MIN(emplacement) FROM mouvements WHERE type = 'vente' AND vente IS NOT NULL GROUP BY vente")}
 
 MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
            "novembre", "décembre"]
@@ -2255,15 +2277,25 @@ def periode_rapport():
     return (du, au) if du <= au else (au, du)
 
 
-def donnees_rapport(du, au, tva=None):
+def donnees_rapport(du, au, site=None):
     debut, fin = du.strftime("%Y-%m-%d"), au.strftime("%Y-%m-%d") + " 23:59:59"
-    ventes = db().execute("SELECT * FROM ventes WHERE date BETWEEN ? AND ?", (debut, fin)).fetchall()
+    magasin = reglage("emplacement_caisse") or ""
+
+    def du_site(empl):
+        return site is None or site_de(empl or "", magasin) == site
+
+    empl_vente = emplacement_des_ventes() if site else {}
+    def vente_du_site(vid):
+        return site is None or du_site(empl_vente.get(vid, magasin))
+    ventes = [v for v in db().execute("SELECT * FROM ventes WHERE date BETWEEN ? AND ?", (debut, fin))
+              if vente_du_site(v["id"])]
     ok = [v for v in ventes if v["statut"] != "annulee"]
     annulees = [v for v in ventes if v["statut"] == "annulee"]
     fiches = {a["reference"]: a for a in db().execute("SELECT * FROM articles")}
     lignes = db().execute(
         "SELECT l.*, v.date FROM ventes_lignes l JOIN ventes v ON v.id = l.vente "
         "WHERE v.statut != 'annulee' AND v.date BETWEEN ? AND ?", (debut, fin)).fetchall()
+    lignes = [l for l in lignes if vente_du_site(l["vente"])]
     defaut = tva_defaut()
     # taux de chaque ligne : celui enregistré au moment de la vente, sinon celui de l'article, sinon le défaut
     def taux_ligne(l):
@@ -2327,8 +2359,13 @@ def donnees_rapport(du, au, tva=None):
     r["top"] = sorted(({"reference": n, **e} for n, e in arts.items()), key=lambda x: -x["ttc"])[:15]
     # valorisation du stock (aujourd'hui)
     stock_cat, stock_empl, valeur, valeur_vente, sans_prix_stock = {}, {}, 0, 0, set()
-    for (ref, empl), v in stock_actuel(inventaire_actif()["id"]).items():
-        if v["stock"] <= 0:
+    stocks = stock_actuel(inventaire_actif()["id"])
+    stock_ref = {}  # stock total de chaque article sur le site
+    for (ref, empl), v in stocks.items():
+        if du_site(empl):
+            stock_ref[ref] = stock_ref.get(ref, 0) + v["stock"]
+    for (ref, empl), v in stocks.items():
+        if v["stock"] <= 0 or not du_site(empl):
             continue
         f = fiches.get(ref)
         pa, pv = ((f["prix"] or 0), (f["prix_vente"] or 0)) if f else (0, 0)
@@ -2351,6 +2388,75 @@ def donnees_rapport(du, au, tva=None):
     r["stock_pieces"] = sum(e["pieces"] for e in stock_cat.values())
     r["stock_refs"] = len({ref for e in stock_cat.values() for ref in e["refs"]})
     r["sans_prix_stock"] = sorted(sans_prix_stock, key=cle_naturelle)
+    r["site"], r["magasin"] = site, magasin
+    r["jours"] = (au - du).days + 1
+    if site:
+        r.update(donnees_site(site, magasin, du_site, debut, fin, fiches, stocks, stock_ref, arts, r["jours"]))
+    return r
+
+
+def donnees_site(site, magasin, du_site, debut, fin, fiches, stocks, stock_ref, ventes_art, jours):
+    """Partie propre au magasin ou au dépôt : transferts entre les deux sites, invendus / stock dormant,
+    articles à réapprovisionner, couverture du stock."""
+    r = {"emplacements_site": [e for e in liste_emplacements() if du_site(e)]}
+    # transferts : chaque transfert = 2 lignes de mouvement (sortie et entrée) ; on garde la ligne qui est
+    # sur ce site quand l'autre côté est sur l'autre site (les déplacements internes au dépôt sont ignorés)
+    flux = {sens: {"pieces": 0, "valeur": 0, "nb": 0, "cats": {}, "arts": {}} for sens in ("entrees", "sorties")}
+    for m in db().execute("SELECT * FROM mouvements WHERE type = 'transfert' AND date BETWEEN ? AND ?", (debut, fin)):
+        if not du_site(m["emplacement"]) or du_site(m["autre"] or ""):
+            continue
+        sens = "entrees" if m["quantite"] > 0 else "sorties"
+        q = abs(m["quantite"])
+        f = fiches.get(m["reference"])
+        pa = (f["prix"] if f else 0) or 0
+        cat = (f["categorie"] if f else "") or "(sans catégorie)"
+        fl = flux[sens]
+        fl["pieces"] += q
+        fl["valeur"] += q * pa
+        fl["nb"] += 1
+        c = fl["cats"].setdefault(cat, {"pieces": 0, "valeur": 0, "refs": set()})
+        c["pieces"] += q
+        c["valeur"] += q * pa
+        c["refs"].add(m["reference"])
+        a = fl["arts"].setdefault(m["reference"], {"reference": m["reference"], "nom": (f["nom"] if f else "") or "",
+                                                   "categorie": cat, "pieces": 0, "valeur": 0, "nb": 0})
+        a["pieces"] += q
+        a["valeur"] += q * pa
+        a["nb"] += 1
+    for sens, fl in flux.items():
+        fl["refs"] = len(fl["arts"])
+        fl["categories"] = sorted(({"nom": n, "pieces": c["pieces"], "valeur": c["valeur"], "refs": len(c["refs"])}
+                                   for n, c in fl["cats"].items()), key=lambda x: -x["pieces"])
+        top = sorted(fl["arts"].values(), key=lambda x: -x["pieces"])[:20]
+        for a in top:
+            a["stock"] = stock_ref.get(a["reference"], 0)
+            a["vendu"] = (ventes_art.get(a["reference"]) or {}).get("pieces", 0)
+            rythme = a["pieces"] / jours  # pièces sorties par jour
+            a["couverture"] = int(a["stock"] / rythme) if (sens == "sorties" and rythme and a["stock"] > 0) else None
+        fl["top"] = top
+        del fl["cats"], fl["arts"]
+    r["flux"] = flux
+    # stock sans aucune sortie (vente ou transfert vers l'autre site) sur la période
+    sortis = set(ventes_art)
+    for m in db().execute("SELECT reference, emplacement, autre FROM mouvements WHERE type = 'transfert' AND quantite < 0 "
+                          "AND date BETWEEN ? AND ?", (debut, fin)):
+        if du_site(m["emplacement"]) and not du_site(m["autre"] or ""):
+            sortis.add(m["reference"])
+    dormant = []
+    for ref, st in stock_ref.items():
+        if st > 0 and ref not in sortis:
+            f = fiches.get(ref)
+            pa = (f["prix"] if f else 0) or 0
+            dormant.append({"reference": ref, "nom": (f["nom"] if f else "") or "",
+                            "categorie": (f["categorie"] if f else "") or "(sans catégorie)", "pieces": st, "valeur": st * pa,
+                            "emplacements": sorted((e for (rf, e), v in stocks.items() if rf == ref and du_site(e) and v["stock"] > 0),
+                                                   key=cle_naturelle)})
+    dormant.sort(key=lambda x: (-x["valeur"], -x["pieces"]))
+    r["dormant"] = dormant[:25]
+    r["dormant_nb"] = len(dormant)
+    r["dormant_pieces"] = sum(d["pieces"] for d in dormant)
+    r["dormant_valeur"] = sum(d["valeur"] for d in dormant)
+    r["bas"] = articles_stock_bas(stocks, magasin, fiches) if site == "magasin" else []
     return r
 
 
@@ -2361,7 +2467,7 @@ PAGE_RAPPORT = """
   .rapport-form label{font-size:13px;font-weight:700;color:var(--gris);display:flex;flex-direction:column;gap:4px}
   .rapport-form input{font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px}
   .rapides{display:flex;gap:6px;flex-wrap:wrap}
-  .onglets-rapport{display:flex;gap:8px;margin-bottom:12px}
+  .onglets-rapport{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
   .onglets-rapport a{padding:9px 16px;border-radius:999px;background:#fff;box-shadow:var(--ombre);text-decoration:none;color:var(--bleu);font-weight:700}
   .onglets-rapport a.actif{background:var(--bleu);color:#fff}
   .rapides a{font-size:13px;padding:6px 10px;border-radius:999px;background:#e3ebf7;color:var(--bleu);text-decoration:none;font-weight:600}
@@ -2392,31 +2498,33 @@ PAGE_RAPPORT = """
     a{color:inherit;text-decoration:none}
   }
  </style>
- <div class="onglets-rapport pas-imprime">
-  <a href="/rapport" class="{{ 'actif' if onglet == 'gestion' else '' }}">📊 Rapport de gestion</a>
-  <a href="/rapport/inventaire" class="{{ 'actif' if onglet == 'inventaire' else '' }}">📦 Rapport d'inventaire</a>
- </div>
+ """ + ONGLETS_RAPPORT + """
  <form class="rapport-form" method="get">
+  {% if r.site %}<input type="hidden" name="site" value="{{ r.site }}">{% endif %}
   <label>Du<input type="date" name="du" value="{{ du }}"></label>
   <label>Au<input type="date" name="au" value="{{ au }}"></label>
   <button class="petit plein">Afficher</button>
   <div class="rapides">
-   {% for libelle, d1, d2 in raccourcis %}<a href="?du={{ d1 }}&au={{ d2 }}">{{ libelle }}</a>{% endfor %}
+   {% for libelle, d1, d2 in raccourcis %}<a href="?{{ 'site=' ~ r.site ~ '&' if r.site else '' }}du={{ d1 }}&au={{ d2 }}">{{ libelle }}</a>{% endfor %}
   </div>
   <span style="flex:1"></span>
   <button type="button" class="petit plein" onclick="window.print()">🖨 Imprimer / PDF</button>
-  <a class="petit" style="text-decoration:none" href="/rapport/journal.csv?du={{ du }}&au={{ au }}">⬇ Journal des ventes (CSV)</a>
-  <a class="petit" style="text-decoration:none" href="/rapport/stock.csv">⬇ Stock valorisé (CSV)</a>
+  <a class="petit" style="text-decoration:none" href="/rapport/journal.csv?du={{ du }}&au={{ au }}{{ '&site=' ~ r.site if r.site else '' }}">⬇ Journal des ventes (CSV)</a>
+  <a class="petit" style="text-decoration:none" href="/rapport/stock.csv{{ '?site=' ~ r.site if r.site else '' }}">⬇ Stock valorisé (CSV)</a>
  </form>
 
+ {% if r.site == 'magasin' and not r.magasin %}<p class="avert pas-imprime" style="margin:-6px 0 14px">⚠ L'emplacement du magasin
+  n'est pas défini (<a class="lien" href="/maintenance#caisse">Maintenance → Caisse</a>) : tout le stock est compté au dépôt.</p>{% endif %}
  {% if not soc.nom %}<p class="avert pas-imprime" style="margin:-6px 0 14px">🏢 Les coordonnées de la société (en-tête du rapport) se
   remplissent dans <a class="lien" href="/maintenance#societe">Maintenance → Société</a>.</p>{% endif %}
  <div class="feuille">
   <div class="tete">
    <div>
-    <h1>Rapport de gestion</h1>
+    <h1>Rapport de gestion{% if r.site == 'magasin' %} — Magasin{% elif r.site == 'depot' %} — Dépôt{% endif %}</h1>
     <div style="font-size:16px">Période du <b>{{ du_fr }}</b> au <b>{{ au_fr }}</b></div>
-    <div class="soc" style="margin-top:6px">Établi le {{ genere }} · ventes de la caisse et stock du serveur d'inventaire</div>
+    <div class="soc" style="margin-top:6px">Établi le {{ genere }} · {% if r.site == 'magasin' %}emplacement « {{ r.magasin or '—' }} » (caisse)
+     {%- elif r.site == 'depot' %}{{ r.emplacements_site|length }} emplacement(s) : {{ r.emplacements_site[:12]|join(', ') }}{% if r.emplacements_site|length > 12 %} …{% endif %}
+     {%- else %}ventes de la caisse et stock du serveur d'inventaire{% endif %}</div>
    </div>
    <div style="text-align:right">
     {% if logo %}<img src="{{ logo }}" alt=""><br>{% endif %}
@@ -2424,14 +2532,23 @@ PAGE_RAPPORT = """
    </div>
   </div>
 
-  <div class="kpis">
+  {% set compteur = namespace(i=0) %}{% macro num() %}{% set compteur.i = compteur.i + 1 %}{{ compteur.i }}{% endmacro %}
+  {% if r.site == 'depot' %}<div class="kpis">
+   <div class="kpi"><span>Valeur du stock dépôt</span><b>{{ euros(r.stock_valeur) }}</b><small>au prix d'achat · {{ r.stock_pieces }} pcs · {{ r.stock_refs }} réf.</small></div>
+   <div class="kpi"><span>Envoyé au magasin</span><b>{{ r.flux.sorties.pieces }} pcs</b><small>{{ euros(r.flux.sorties.valeur) }} au prix d'achat · {{ r.flux.sorties.refs }} réf.</small></div>
+   <div class="kpi"><span>Stock dormant</span><b>{{ euros(r.dormant_valeur) }}</b><small>{{ r.dormant_nb }} réf. sans sortie sur la période</small></div>
+   {% if r.nb %}<div class="kpi"><span>Ventes depuis le dépôt</span><b>{{ euros(r.ttc) }}</b><small>{{ r.nb }} ticket(s) · HTVA {{ euros(r.htva) }}</small></div>
+   {% else %}<div class="kpi"><span>Retours du magasin</span><b>{{ r.flux.entrees.pieces }} pcs</b><small>{{ euros(r.flux.entrees.valeur) }} au prix d'achat</small></div>{% endif %}
+  </div>
+  {% else %}<div class="kpis">
    <div class="kpi"><span>Chiffre d'affaires TVAC</span><b>{{ euros(r.ttc) }}</b><small>{{ r.nb }} ticket(s)</small></div>
    <div class="kpi"><span>Chiffre d'affaires HTVA</span><b>{{ euros(r.htva) }}</b><small>TVA : {{ euros(r.tva) }}</small></div>
    <div class="kpi"><span>Marge brute estimée</span><b>{{ euros(r.marge) }}</b><small>{{ '%.1f'|format(r.taux_marge) }} % du CA HTVA</small></div>
-   <div class="kpi"><span>Valeur du stock</span><b>{{ euros(r.stock_valeur) }}</b><small>au prix d'achat · {{ r.stock_pieces }} pcs</small></div>
-  </div>
+   <div class="kpi"><span>Valeur du stock{{ ' magasin' if r.site == 'magasin' else '' }}</span><b>{{ euros(r.stock_valeur) }}</b><small>au prix d'achat · {{ r.stock_pieces }} pcs</small></div>
+  </div>{% endif %}
 
-  <h2>1. Ventes par mode de paiement</h2>
+  {% if r.site != 'depot' or r.nb %}
+  <h2>{{ num() }}. Ventes par mode de paiement</h2>
   <div class="bloc-r"><table><tr><th>Mode</th><th class="n">Tickets</th><th class="n">Montant TVAC</th><th class="n">Part</th></tr>
    {% for m in r.modes %}<tr><td>{{ m.mode }}</td><td class="n">{{ m.nb }}</td><td class="n">{{ euros(m.total) }}</td>
     <td class="n">{{ '%.1f'|format(m.total / r.ttc * 100 if r.ttc else 0) }} %</td></tr>
@@ -2446,13 +2563,13 @@ PAGE_RAPPORT = """
    <tr class="total"><td>Total</td><td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.tva) }}</td><td class="n">{{ euros(r.ttc) }}</td></tr>
   </table></div>{% endif %}
 
-  {% if r.mois|length > 1 %}<h2>2. Évolution mensuelle</h2>
+  {% if r.mois|length > 1 %}<h2>{{ num() }}. Évolution mensuelle</h2>
   <div class="bloc-r"><table><tr><th>Mois</th><th class="n">Tickets</th><th class="n">CA TVAC</th><th class="n">CA HTVA</th><th style="width:35%"></th></tr>
    {% for m in r.mois %}<tr><td>{{ m.libelle }}</td><td class="n">{{ m.nb }}</td><td class="n">{{ euros(m.ttc) }}</td><td class="n">{{ euros(m.htva) }}</td>
     <td><div class="barre" style="width:{{ m.pct }}%"></div></td></tr>{% endfor %}
   </table></div>{% endif %}
 
-  <h2>{{ 3 if r.mois|length > 1 else 2 }}. Ventes par catégorie</h2>
+  <h2>{{ num() }}. Ventes par catégorie</h2>
   <div class="bloc-r"><table><tr><th>Catégorie</th><th class="n">Pièces</th><th class="n">CA TVAC</th><th class="n">CA HTVA</th>
    <th class="n">Coût d'achat</th><th class="n">Marge HTVA</th><th class="n">Part du CA</th></tr>
    {% for c in r.categories %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.ttc) }}</td>
@@ -2463,13 +2580,76 @@ PAGE_RAPPORT = """
     <td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.cout) }}</td><td class="n">{{ euros(r.marge) }}</td><td class="n">100 %</td></tr>{% endif %}
   </table></div>
 
-  {% if r.top %}<h2>{{ 4 if r.mois|length > 1 else 3 }}. Articles les plus vendus</h2>
+  {% if r.top %}<h2>{{ num() }}. Articles les plus vendus</h2>
   <div class="bloc-r"><table><tr><th>Référence</th><th>Article</th><th class="n">Pièces</th><th class="n">CA TVAC</th><th class="n">Marge HTVA</th></tr>
    {% for a in r.top %}<tr><td><b>{{ a.reference }}</b></td><td>{{ a.nom }}<div class="soc">{{ a.categorie }}</div></td>
     <td class="n">{{ a.pieces }}</td><td class="n">{{ euros(a.ttc) }}</td><td class="n">{{ euros(a.marge) }}</td></tr>{% endfor %}
   </table></div>{% endif %}
 
-  <h2>{{ 5 if r.mois|length > 1 else 4 }}. Valorisation du stock au {{ genere_date }}</h2>
+  {% endif %}
+
+  {% if r.site == 'magasin' %}
+  <h2>{{ num() }}. Réapprovisionnement depuis le dépôt</h2>
+  <div class="bloc-r">
+   <p class="soc">Reçu du dépôt : <b>{{ r.flux.entrees.pieces }} pièce(s)</b> ({{ r.flux.entrees.refs }} réf., {{ r.flux.entrees.nb }} transfert(s)),
+    soit <b>{{ euros(r.flux.entrees.valeur) }}</b> au prix d'achat.
+    {% if r.flux.sorties.pieces %} Renvoyé au dépôt : {{ r.flux.sorties.pieces }} pièce(s) ({{ euros(r.flux.sorties.valeur) }}).{% endif %}
+    Vendu sur la période : {{ r.pieces }} pièce(s).</p>
+   {% if r.flux.entrees.top %}<table><tr><th>Référence</th><th>Article</th><th class="n">Reçu</th><th class="n">Vendu</th><th class="n">Stock magasin</th></tr>
+    {% for a in r.flux.entrees.top %}<tr><td><b>{{ a.reference }}</b></td><td>{{ a.nom }}<div class="soc">{{ a.categorie }}</div></td>
+     <td class="n">{{ a.pieces }}</td><td class="n">{{ a.vendu }}</td><td class="n">{{ a.stock }}</td></tr>{% endfor %}
+   </table>{% endif %}
+  </div>
+
+  {% if r.bas %}<h2>{{ num() }}. À réapprovisionner (stock minimum atteint)</h2>
+  <div class="bloc-r"><table><tr><th>Référence</th><th>Article</th><th class="n">Stock magasin</th><th class="n">Minimum</th><th>Disponible au dépôt</th></tr>
+   {% for b in r.bas %}<tr><td><b>{{ b.reference }}</b></td><td>{{ b.nom }}</td><td class="n">{{ b.stock }}</td><td class="n">{{ b.stock_min }}</td>
+    <td>{% for e, q in b.ailleurs %}{{ e }} : {{ q }}{{ ', ' if not loop.last else '' }}{% else %}<span style="color:#b91c1c">rien en stock</span>{% endfor %}</td></tr>{% endfor %}
+  </table></div>{% endif %}
+
+  <h2>{{ num() }}. Invendus sur la période</h2>
+  <div class="bloc-r">
+   <p class="soc">{{ r.dormant_nb }} article(s) en rayon sans aucune vente du {{ du_fr }} au {{ au_fr }} :
+    <b>{{ r.dormant_pieces }} pièce(s)</b> pour <b>{{ euros(r.dormant_valeur) }}</b> au prix d'achat.</p>
+   {% if r.dormant %}<table><tr><th>Référence</th><th>Article</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
+    {% for d in r.dormant %}<tr><td><b>{{ d.reference }}</b></td><td>{{ d.nom }}<div class="soc">{{ d.categorie }}</div></td>
+     <td class="n">{{ d.pieces }}</td><td class="n">{{ euros(d.valeur) }}</td></tr>{% endfor %}
+   </table>{% if r.dormant_nb > r.dormant|length %}<p class="soc">… et {{ r.dormant_nb - r.dormant|length }} autre(s) (les plus grosses valeurs sont listées).</p>{% endif %}{% endif %}
+  </div>
+  {% endif %}
+
+  {% if r.site == 'depot' %}
+  <h2>{{ num() }}. Sorties vers le magasin</h2>
+  <div class="bloc-r">
+   <p class="soc">Envoyé au magasin : <b>{{ r.flux.sorties.pieces }} pièce(s)</b> ({{ r.flux.sorties.refs }} réf., {{ r.flux.sorties.nb }} transfert(s)),
+    soit <b>{{ euros(r.flux.sorties.valeur) }}</b> au prix d'achat.
+    {% if r.flux.entrees.pieces %} Retours du magasin : {{ r.flux.entrees.pieces }} pièce(s) ({{ euros(r.flux.entrees.valeur) }}).{% endif %}</p>
+   {% if r.flux.sorties.categories %}<table><tr><th>Catégorie</th><th class="n">Réf.</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
+    {% for c in r.flux.sorties.categories %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.valeur) }}</td></tr>{% endfor %}
+    <tr class="total"><td>Total</td><td class="n">{{ r.flux.sorties.refs }}</td><td class="n">{{ r.flux.sorties.pieces }}</td><td class="n">{{ euros(r.flux.sorties.valeur) }}</td></tr>
+   </table>{% endif %}
+  </div>
+
+  {% if r.flux.sorties.top %}<h2>{{ num() }}. Articles les plus demandés par le magasin</h2>
+  <div class="bloc-r"><table><tr><th>Référence</th><th>Article</th><th class="n">Envoyé</th><th class="n">Reste au dépôt</th><th class="n">Couverture</th></tr>
+   {% for a in r.flux.sorties.top %}<tr><td><b>{{ a.reference }}</b></td><td>{{ a.nom }}<div class="soc">{{ a.categorie }}</div></td>
+    <td class="n">{{ a.pieces }}</td><td class="n">{{ a.stock }}</td>
+    <td class="n">{% if a.stock <= 0 %}<b style="color:#b91c1c">épuisé</b>{% elif a.couverture is not none %}{% if a.couverture > 365 %}&gt; 1 an{% else %}{% if a.couverture < 30 %}<b style="color:#b45309">{% endif %}≈ {{ a.couverture }} j{% if a.couverture < 30 %}</b>{% endif %}{% endif %}{% endif %}</td></tr>{% endfor %}
+  </table>
+  <p class="soc">Couverture : nombre de jours que le stock du dépôt tiendra au rythme des envois de la période ({{ r.jours }} jour(s)).</p></div>{% endif %}
+
+  <h2>{{ num() }}. Stock dormant</h2>
+  <div class="bloc-r">
+   <p class="soc">{{ r.dormant_nb }} article(s) en stock au dépôt sans aucune sortie (ni envoi au magasin, ni vente) du {{ du_fr }} au {{ au_fr }} :
+    <b>{{ r.dormant_pieces }} pièce(s)</b> pour <b>{{ euros(r.dormant_valeur) }}</b> au prix d'achat.</p>
+   {% if r.dormant %}<table><tr><th>Référence</th><th>Article</th><th>Emplacement(s)</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
+    {% for d in r.dormant %}<tr><td><b>{{ d.reference }}</b></td><td>{{ d.nom }}<div class="soc">{{ d.categorie }}</div></td>
+     <td>{{ d.emplacements|join(', ') }}</td><td class="n">{{ d.pieces }}</td><td class="n">{{ euros(d.valeur) }}</td></tr>{% endfor %}
+   </table>{% if r.dormant_nb > r.dormant|length %}<p class="soc">… et {{ r.dormant_nb - r.dormant|length }} autre(s) (les plus grosses valeurs sont listées).</p>{% endif %}{% endif %}
+  </div>
+  {% endif %}
+
+  <h2>{{ num() }}. Valorisation du stock{% if r.site == 'magasin' %} du magasin{% elif r.site == 'depot' %} du dépôt{% endif %} au {{ genere_date }}</h2>
   <div class="deux">
    <div class="bloc-r"><table><tr><th>Par catégorie</th><th class="n">Réf.</th><th class="n">Pièces</th><th class="n">Valeur (achat)</th></tr>
     {% for c in r.stock_categories %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.valeur) }}</td></tr>
@@ -2496,6 +2676,9 @@ PAGE_RAPPORT = """
    Coût d'achat et marge : pièces vendues × prix d'achat actuel de la fiche article. Stock : dernier comptage
    d'inventaire ± ventes et transferts enregistrés depuis, valorisé au prix d'achat de la fiche, à la date d'établissement du rapport.
    Les ventes hors caisse (factures, ventes en gros) ne sont pas incluses.
+   {% if r.site %}<br><b>Sites.</b> Magasin : l'emplacement de la caisse (« {{ r.magasin or '—' }} ») ; dépôt : tous les autres emplacements.
+   Les ventes sont attribuées au site d'où le stock est sorti ; seuls les transferts entre le dépôt et le magasin sont comptés
+   (les déplacements entre emplacements du dépôt sont ignorés).{% endif %}
   </div>
  </div>
 </main></body></html>"""
@@ -2504,7 +2687,7 @@ PAGE_RAPPORT = """
 @app.get("/rapport")
 def rapport():
     du, au = periode_rapport()
-    r = donnees_rapport(du, au)
+    r = donnees_rapport(du, au, site_demande())
     j = datetime.now().date()
     premier_mois = j.replace(day=1)
     mois_dernier_fin = premier_mois - timedelta(days=1)
@@ -2512,7 +2695,8 @@ def rapport():
                   ("Cette année", j.replace(month=1, day=1), j),
                   ("Année dernière", j.replace(year=j.year - 1, month=1, day=1), j.replace(year=j.year - 1, month=12, day=31))]
     return render_template_string(
-        entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, onglet="gestion", du=du.isoformat(), au=au.isoformat(),
+        entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, onglet=r["site"] or "gestion",
+        du=du.isoformat(), au=au.isoformat(),
         du_fr=du.strftime("%d/%m/%Y"), au_fr=au.strftime("%d/%m/%Y"),
         genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
         raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
@@ -2707,16 +2891,20 @@ def rapport_journal():
     w.writerow(["ticket", "date", "paiement", "statut", "reference", "article", "quantite", "prix_unitaire_tvac",
                 "total_tvac", "taux_tva", "total_htva", "tva"])
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, taux_tva FROM articles")}
+    site, magasin = site_demande(), reglage("emplacement_caisse") or ""
+    empl_vente = emplacement_des_ventes() if site else {}
     for l in db().execute(
             "SELECT v.id, v.date, v.paiement, v.statut, l.reference, l.nom, l.quantite, l.prix_unitaire, l.total, l.taux_tva "
             "FROM ventes v JOIN ventes_lignes l ON l.vente = v.id WHERE v.date BETWEEN ? AND ? ORDER BY v.id, l.id",
             (du.isoformat(), au.isoformat() + " 23:59:59")):
+        if site and site_de(empl_vente.get(l[0], magasin), magasin) != site:
+            continue
         t = l[9] if l[9] is not None else taux_de(fiches.get(l[4]))
         h = l[8] / (1 + t / 100)
         w.writerow([l[0], l[1], MODES.get(l[2], l[2]), "annulée" if l[3] == "annulee" else "", l[4], l[5], l[6],
                     nombre_csv(l[7]), nombre_csv(l[8]), f"{t:g}".replace(".", ","), nombre_csv(h), nombre_csv(l[8] - h)])
     return Response("﻿" + out.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": f"attachment; filename=journal_ventes_{du}_{au}.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=journal_ventes_{site + '_' if site else ''}{du}_{au}.csv"})
 
 
 @app.get("/rapport/stock.csv")
@@ -2727,9 +2915,10 @@ def rapport_stock():
                 "prix_vente_tvac", "valeur_vente_tvac"])
     fiches = {a["reference"]: a for a in db().execute("SELECT * FROM articles")}
     total = 0
+    site, magasin = site_demande(), reglage("emplacement_caisse") or ""
     for (ref, empl), v in sorted(stock_actuel(inventaire_actif()["id"]).items(),
                                  key=lambda x: (cle_naturelle(x[0][0]), cle_naturelle(x[0][1]))):
-        if v["stock"] <= 0:
+        if v["stock"] <= 0 or (site and site_de(empl, magasin) != site):
             continue
         f = fiches.get(ref)
         pa, pv = ((f["prix"] or 0), (f["prix_vente"] or 0)) if f else (0, 0)
@@ -2738,7 +2927,7 @@ def rapport_stock():
                     nombre_csv(v["stock"] * pa), nombre_csv(pv), nombre_csv(v["stock"] * pv)])
     w.writerow(["", "TOTAL", "", "", "", "", nombre_csv(total), "", ""])
     return Response("﻿" + out.getvalue(), mimetype="text/csv",
-                    headers={"Content-Disposition": f"attachment; filename=stock_valorise_{datetime.now():%Y-%m-%d}.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=stock_valorise_{(site + '_') if site else ''}{datetime.now():%Y-%m-%d}.csv"})
 
 
 @app.get("/")

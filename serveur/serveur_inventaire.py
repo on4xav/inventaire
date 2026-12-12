@@ -4375,12 +4375,13 @@ PAGE_STOCK = """
   <tr><th>Date</th><th>Article</th><th>Emplacement</th><th class="n">Quantité</th><th>Type</th></tr>
   {% for m in mouvements %}<tr><td class="nom">{{ m.date[8:10] }}/{{ m.date[5:7] }} {{ m.date[11:16] }}</td><td class="code">{{ m.reference }}</td>
    <td>{{ m.emplacement or "—" }}</td><td class="n"><b>{{ '%+d'|format(m.quantite) }}</b></td>
-   <td>{% if m.type == 'vente' %}<a class="lien" href="/caisse/ticket/{{ m.vente }}" target="_blank">vente n° {{ m.vente }}</a>
+   <td>{% if m.type == 'vente' and not m.vente %}vente (ventes remises à zéro)
+    {% elif m.type == 'vente' %}<a class="lien" href="/caisse/ticket/{{ m.vente }}" target="_blank">vente n° {{ m.vente }}</a>
     {% elif m.type == 'transfert' %}🔁 transfert {{ 'vers' if m.quantite < 0 else 'depuis' }} « {{ m.autre or '—' }} »
      <form method="post" action="/transfert/{{ m.id }}/annuler" style="display:inline"
        onsubmit="return confirm('Annuler ce transfert ? Il sera effacé comme s’il n’avait jamais eu lieu.');">
        <button class="petit rouge" style="padding:2px 8px;font-size:12px">Annuler</button></form>
-    {% else %}annulation vente n° {{ m.vente }}{% endif %}</td></tr>
+    {% else %}annulation vente{{ ' n° ' ~ m.vente if m.vente else ' (ventes remises à zéro)' }}{% endif %}</td></tr>
   {% else %}<tr><td colspan="5" class="rien">Aucun mouvement depuis le début de l'inventaire</td></tr>{% endfor %}
   </table></div></section>
 </main></body></html>"""
@@ -4877,7 +4878,7 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">💾 Faire une sauvegarde maintenant et la télécharger</button></form>
    {% if sauvegardes %}<div class="liste-sauv">
     {% for s in sauvegardes[:8] %}<div><a class="lien" href="/maintenance/sauvegarde/{{ s.nom }}">⬇ {{ s.date }}</a>
-     <span class="nom">{{ {'auto': 'automatique', 'manuelle': 'manuelle', 'avant-restauration': 'avant restauration'}.get(s.genre, s.genre) }} · {{ s.taille }}</span></div>{% endfor %}
+     <span class="nom">{{ {'auto': 'automatique', 'manuelle': 'manuelle', 'avant-restauration': 'avant restauration', 'avant-raz-ventes': 'avant remise à zéro des ventes'}.get(s.genre, s.genre) }} · {{ s.taille }}</span></div>{% endfor %}
     {% if sauvegardes|length > 8 %}<div class="nom">… et {{ sauvegardes|length - 8 }} plus ancienne(s)</div>{% endif %}
    </div>{% else %}<p class="nom">Aucune sauvegarde pour l'instant (la première automatique sera faite dans la demi-heure).</p>{% endif %}
    <div class="bloc-cle">
@@ -4942,8 +4943,8 @@ PAGE_MAINTENANCE = """
    </form>{% endif %}
    {% endif %}
   </div>
-  <div class="carte-maint zone-danger" id="remise-zero" data-resume="Protégé par mot de passe">
-   <h3>🧹 Remettre le stock à zéro</h3>
+  <div class="carte-maint zone-danger" id="remise-zero" data-resume="Stock · ventes du magasin — protégé par mot de passe">
+   <h3>🧹 Remise à zéro (stock, ventes)</h3>
    {% if not mdp_defini %}
    <p class="nom">Protégé par un mot de passe. Choisissez-le d'abord (4 caractères minimum) : il sera demandé à chaque remise à zéro.</p>
    <form method="post" action="/maintenance/mot-de-passe" class="pile">
@@ -4960,6 +4961,19 @@ PAGE_MAINTENANCE = """
     <input type="password" name="mdp" placeholder="Mot de passe" required autocomplete="current-password">
     <label class="coche"><input type="checkbox" name="confirme" required> Je veux remettre tout le stock à zéro</label>
     <button class="petit rouge plein-rouge">🧹 Remettre le stock à zéro</button>
+   </form>
+   <h4 class="soc-sous">🧾 Ventes du magasin</h4>
+   <p class="nom">Efface <b>toutes les ventes de la caisse</b> ({{ nb_ventes }} ticket(s){% if premiere_vente %}, depuis le {{ premiere_vente }}{% endif %}) :
+    journal des ventes, chiffres des rapports de gestion, ventes du jour, favoris « les plus vendus ».
+    Avant, une <b>sauvegarde complète</b> est faite et le journal des ventes est copié en CSV (dossier <i>donnees/archives</i>).
+    Par défaut le stock ne bouge pas (les pièces vendues restent sorties du stock).</p>
+   <form method="post" action="/maintenance/ventes-zero" class="pile" style="max-width:520px"
+     onsubmit="return confirm('Effacer TOUTES les ventes du magasin ?\nUne sauvegarde est faite avant, mais les ventes disparaîtront des rapports.');">
+    <input type="password" name="mdp" placeholder="Mot de passe" required autocomplete="current-password">
+    <label class="coche"><input type="checkbox" name="stock"> Remettre aussi en stock les pièces vendues (comme si les ventes n'avaient pas eu lieu)</label>
+    <label class="coche"><input type="checkbox" name="numeros"> Recommencer la numérotation des tickets à 1</label>
+    <label class="coche"><input type="checkbox" name="confirme" required> Je veux effacer toutes les ventes du magasin</label>
+    <button class="petit rouge plein-rouge">🧾 Remettre les ventes à zéro</button>
    </form>
    <details style="margin-top:12px"><summary class="nom" style="cursor:pointer">Changer le mot de passe</summary>
     <form method="post" action="/maintenance/mot-de-passe" class="pile" style="margin-top:8px">
@@ -5073,6 +5087,8 @@ def maintenance():
         infos=infos_serveur(), cle=etat_cle(), soc=societe(), champs_societe=CHAMPS_SOCIETE,
         mag=magasin_infos(), champs_magasin=CHAMPS_MAGASIN, logo_mag=url_logo("logo_magasin"),
         impr=reglages_impression(), pages_codes=PAGES_CODES,
+        nb_ventes=db().execute("SELECT COUNT(*) FROM ventes").fetchone()[0],
+        premiere_vente=(lambda d: f"{d[8:10]}/{d[5:7]}/{d[:4]}" if d else "")(db().execute("SELECT MIN(date) FROM ventes").fetchone()[0]),
         fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
@@ -5540,6 +5556,50 @@ def maintenance_stock_zero():
     db().commit()
     return redirect(url_for("maintenance", ok="Stock remis à zéro ✓ — copie de l'ancien stock : "
                                               + os.path.basename(fichier)))
+
+
+@app.post("/maintenance/ventes-zero")
+def maintenance_ventes_zero():
+    """Efface toutes les ventes de la caisse (après sauvegarde complète + copie CSV du journal)."""
+    if not reglage("mdp_stock"):
+        return redirect(url_for("maintenance", err="Définissez d'abord un mot de passe.") + "#remise-zero")
+    if not mdp_correct(request.form.get("mdp") or ""):
+        return redirect(url_for("maintenance", err="Mot de passe incorrect : les ventes n'ont pas été effacées.") + "#remise-zero")
+    if not request.form.get("confirme"):
+        return redirect(url_for("maintenance", err="Cochez la case de confirmation.") + "#remise-zero")
+    try:
+        sauvegarde = os.path.basename(creer_sauvegarde("avant-raz-ventes"))
+    except Exception as e:
+        return redirect(url_for("maintenance", err=f"Sauvegarde impossible ({e}) : rien n'a été effacé.") + "#remise-zero")
+    maintenant = datetime.now()
+    dossier = os.path.join(DONNEES, "archives")
+    os.makedirs(dossier, exist_ok=True)
+    fichier = os.path.join(dossier, f"ventes_avant_remise_a_zero_{maintenant:%Y%m%d_%H%M%S}.csv")
+    with open(fichier, "w", encoding="utf-8-sig", newline="") as sortie:
+        w = csv.writer(sortie, delimiter=";", lineterminator="\r\n")
+        w.writerow(["ticket", "date", "paiement", "statut", "total_ticket", "reference", "article", "quantite",
+                    "prix_unitaire_tvac", "total_tvac", "taux_tva"])
+        for l in db().execute("SELECT v.id, v.date, v.paiement, v.statut, v.total, l.reference, l.nom, l.quantite, "
+                              "l.prix_unitaire, l.total, l.taux_tva FROM ventes v LEFT JOIN ventes_lignes l ON l.vente = v.id "
+                              "ORDER BY v.id, l.id"):
+            w.writerow([l[0], l[1], MODES.get(l[2], l[2]), "annulée" if l[3] == "annulee" else "", nombre_csv(l[4]),
+                        l[5] or "", l[6] or "", l[7] if l[7] is not None else "",
+                        nombre_csv(l[8]) if l[8] is not None else "", nombre_csv(l[9]) if l[9] is not None else "",
+                        f"{l[10]:g}" if l[10] is not None else ""])
+    nb = db().execute("SELECT COUNT(*) FROM ventes").fetchone()[0]
+    c = db()
+    if request.form.get("stock"):
+        c.execute("DELETE FROM mouvements WHERE type IN ('vente', 'annulation')")   # les pièces reviennent en stock
+    else:
+        c.execute("UPDATE mouvements SET vente = NULL WHERE type IN ('vente', 'annulation')")   # le stock ne bouge pas
+    c.execute("DELETE FROM ventes_lignes")
+    c.execute("DELETE FROM ventes")
+    if request.form.get("numeros"):
+        c.execute("DELETE FROM sqlite_sequence WHERE name IN ('ventes', 'ventes_lignes')")
+    c.commit()
+    return redirect(url_for("maintenance", ok=f"{nb} vente(s) effacée(s) ✓"
+                            + (" — pièces remises en stock" if request.form.get("stock") else " — stock inchangé")
+                            + f" — sauvegarde {sauvegarde}, journal copié dans {os.path.basename(fichier)}") + "#remise-zero")
 
 
 @app.post("/maintenance/photos-site")

@@ -20,6 +20,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import os
 import re
 import sqlite3
@@ -3082,6 +3083,9 @@ PAGE_CAISSE = """
 <script>
 const ARTICLES = {{ articles|tojson }};
 const CATEGORIES = {{ categories|tojson }};   // aussi celles qui n'ont pas encore d'article
+let FAVORIS = {{ favoris|tojson }};             // épinglés puis les plus vendus
+let gererFavoris = false;                       // mode « ★ Gérer les favoris » : étoile sur chaque tuile
+const estEpingle = ref => FAVORIS.some(f => f.reference === ref && f.epingle);
 const euro = new Intl.NumberFormat('fr-BE', {style: 'currency', currency: 'EUR'});
 const norm = s => (s || '').toString().toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 let panier = [], categorie = null, mode = 'especes';
@@ -3121,7 +3125,10 @@ function dessinerAccueilCats() {
   ARTICLES.forEach(a => { const c = a.categorie || ''; if (!groupes.has(c)) groupes.set(c, []); groupes.get(c).push(a); });
   const cats = [...groupes.keys()].sort((x, y) => (x === '') - (y === '') || x.localeCompare(y, 'fr'));
   const alertes = ARTICLES.filter(enAlerte).length;
-  $('grille').innerHTML = cats.map(c => {
+  const fav = FAVORIS.map(f => [ARTICLES.find(a => a.reference === f.reference), f]).filter(x => x[0]);
+  $('grille').innerHTML = (fav.length ? `<div class="pos-titre">⭐ Favoris — les plus vendus</div>`
+      + fav.map(([a, f]) => tuileArticle(a, f)).join('') + `<div class="pos-titre">🗂️ Catégories</div>` : '')
+    + cats.map(c => {
       const l = groupes.get(c), photo = l.find(a => a.photo), nbA = l.filter(enAlerte).length;
       return `<button class="tuile-cat ${l.length ? '' : 'vide'}" data-cat="${codeCat(c)}">
         ${nbA ? `<span class="t-alerte">⚠ ${nbA}</span>` : ''}
@@ -3141,14 +3148,35 @@ function dessinerGrille() {
     + ' » : choisissez cette catégorie sur la fiche des articles (page Articles).' : '') + '</p>';
   const liste = ARTICLES.filter(a => (categorie === null || categorie === '*' || (categorie === '⚠' ? enAlerte(a) : (a.categorie || '') === categorie)) &&
      (!q || norm(a.reference).includes(q) || norm(a.nom).includes(q) || norm(a.code_barre).includes(q)));
-  $('grille').innerHTML = liste.slice(0, 240).map((a, i) =>
-    `<button class="tuile ${a.recompter ? 'recompter' : stockBas(a) ? 'bas' : ''}" data-ref="${encodeURIComponent(a.reference)}">
+  $('grille').innerHTML = (gererFavoris ? '<div class="pos-titre aide">★ Touchez l’étoile d’un article pour l’épingler en favori (ou le retirer). Les autres favoris sont les plus vendus.</div>' : '')
+    + (liste.slice(0, 240).map(a => tuileArticle(a)).join('') || vide);
+}
+
+function tuileArticle(a, fav) {
+  const ep = estEpingle(a.reference);
+  return `<button class="tuile ${a.recompter ? 'recompter' : stockBas(a) ? 'bas' : ''} ${fav ? 'favori' : ''}" data-ref="${encodeURIComponent(a.reference)}">
        ${a.recompter ? '<span class="t-alerte rouge">⚠ à recompter</span>' : stockBas(a) ? '<span class="t-alerte">stock bas</span>' : ''}
+       ${gererFavoris ? `<span class="t-etoile ${ep ? 'oui' : ''}" data-etoile="${encodeURIComponent(a.reference)}" title="Épingler en favori">${ep ? '★' : '☆'}</span>`
+         : fav ? `<span class="t-fav">${fav.epingle ? '★' : '🔥 ' + fav.vendus}</span>` : ''}
        ${a.photo ? `<img src="${a.photo}" loading="lazy">` : `<span class="sans-photo">${icone(a)}</span>`}
        <b>${a.reference}</b><span class="t-nom">${a.nom || ''}</span>
        <span class="t-prix ${a.prix_vente ? '' : 'inconnu'}">${a.prix_vente ? euro.format(a.prix_vente) : 'prix ?'}</span>
        ${a.stock === null || a.stock === undefined ? '' : `<span class="t-stock ${a.stock <= 0 ? 'vide' : ''}">stock : ${a.stock}${a.stock_min ? ' / min ' + a.stock_min : ''}</span>`}
-     </button>`).join('') || vide;
+     </button>`;
+}
+
+async function basculerFavori(ref) {
+  const ep = !estEpingle(ref);
+  try {
+    const r = await fetch('/caisse/favori', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({reference: ref, epingle: ep})});
+    if (!r.ok) throw new Error();
+    const f = FAVORIS.find(x => x.reference === ref);
+    if (ep) { if (f) f.epingle = true; else FAVORIS.unshift({reference: ref, vendus: 0, epingle: true}); }
+    else if (f) { if (f.vendus) f.epingle = false; else FAVORIS = FAVORIS.filter(x => x.reference !== ref); }
+    FAVORIS.sort((x, y) => (y.epingle - x.epingle) || (y.vendus - x.vendus));
+    dessinerGrille();
+  } catch (e) { alert('Favori non enregistré (serveur injoignable ?)'); }
 }
 
 function dessinerCats() {
@@ -3159,7 +3187,8 @@ function dessinerCats() {
   $('cats').innerHTML = `<button class="${categorie === null ? 'actif' : ''}" data-cat="${codeCat(null)}">🗂️ Catégories</button>`
     + [...cats, '*'].map(c =>
     `<button class="${c === categorie ? 'actif' : ''}" data-cat="${codeCat(c)}">${c === '*' ? 'Tous' : c || 'Sans catégorie'}</button>`).join('')
-    + (nb ? `<button class="alerte ${categorie === '⚠' ? 'actif' : ''}" data-cat="${codeCat('⚠')}">⚠ Alertes stock (${nb})</button>` : '');
+    + (nb ? `<button class="alerte ${categorie === '⚠' ? 'actif' : ''}" data-cat="${codeCat('⚠')}">⚠ Alertes stock (${nb})</button>` : '')
+    + `<button class="gerer-fav ${gererFavoris ? 'actif' : ''}" data-gerer="1">★ ${gererFavoris ? 'Terminer les favoris' : 'Gérer les favoris'}</button>`;
 }
 
 function total() { return panier.reduce((s, l) => s + l.prix * l.quantite, 0); }
@@ -3177,6 +3206,8 @@ function dessinerTicket() {
 }
 
 $('grille').addEventListener('click', e => {
+  const et = e.target.closest('[data-etoile]');
+  if (et) { e.stopPropagation(); basculerFavori(decodeURIComponent(et.dataset.etoile)); return; }
   const tc = e.target.closest('.tuile-cat');
   if (tc) { categorie = JSON.parse(decodeURIComponent(tc.dataset.cat)); dessinerCats(); dessinerGrille(); $('grille').scrollTop = 0; return; }
   const t = e.target.closest('.tuile'); if (!t) return;
@@ -3185,6 +3216,7 @@ $('grille').addEventListener('click', e => {
 });
 $('cats').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.gerer) { gererFavoris = !gererFavoris; if (gererFavoris && categorie === null) categorie = '*'; dessinerCats(); dessinerGrille(); return; }
   categorie = JSON.parse(decodeURIComponent(b.dataset.cat));
   dessinerCats(); dessinerGrille();
 });
@@ -3414,6 +3446,14 @@ STYLE_CAISSE = """<style>
  .tuile-cat.autre{border-top-color:var(--gris)} .tuile-cat.alerte{border-top-color:var(--rouge)}
  .tuile.bas{border:2px solid var(--orange);background:#fff8ee}
  .tuile.recompter{border:2px solid var(--rouge);background:#fff3f3}
+ .pos-titre{grid-column:1/-1;font-size:17px;font-weight:800;color:var(--bleu);margin:4px 2px -2px}
+ .pos-titre.aide{font-size:14px;font-weight:600;color:#7a5200;background:#fff8e6;border:1px solid #f0d48a;border-radius:10px;padding:8px 12px;margin:0}
+ .tuile.favori{border-top:4px solid #f5b400}
+ .t-fav{position:absolute;top:6px;left:6px;font-size:11.5px;font-weight:800;color:#7a5200;background:#ffe9a8;border-radius:999px;padding:2px 7px}
+ .t-etoile{position:absolute;top:2px;left:4px;font-size:30px;line-height:1;color:#b8c2cf;padding:2px 6px;cursor:pointer}
+ .t-etoile.oui{color:#f5b400}
+ .pos-cats button.gerer-fav{border-color:#f0d48a;color:#7a5200;margin-left:auto}
+ .pos-cats button.gerer-fav.actif{background:#f5b400;border-color:#f5b400;color:#fff}
  .t-alerte{position:absolute;top:6px;right:6px;font-size:11px;font-weight:700;color:#fff;background:var(--orange);
    border-radius:999px;padding:2px 7px} .t-alerte.rouge{background:var(--rouge)}
  .pos-cats button.alerte{border-color:var(--rouge);color:var(--rouge)}
@@ -3468,7 +3508,58 @@ def caisse():
                          "stock": stock.get(a["reference"]), "stock_min": a["stock_min"] or 0,
                          "recompter": a["reference"] in a_recompter})
     html = entete("Point de vente", "caisse").replace("</head>", STYLE_CAISSE + "</head>", 1) + PAGE_CAISSE
-    return render_template_string(html, articles=articles, emplacement=emplacement, categories=liste_categories())
+    return render_template_string(html, articles=articles, emplacement=emplacement, categories=liste_categories(),
+                                  favoris=favoris_caisse({a["reference"] for a in articles}))
+
+
+NB_FAVORIS = 12      # tuiles « les plus vendus » sur le premier écran de la caisse
+JOURS_FAVORIS = 90   # période prise en compte pour les plus vendus
+
+
+def favoris_epingles():
+    try:
+        l = json.loads(reglage("caisse_favoris") or "[]")
+        return [str(x) for x in l] if isinstance(l, list) else []
+    except ValueError:
+        return []
+
+
+def favoris_caisse(refs_connues):
+    """Articles en favoris : ceux épinglés à la main, puis les plus vendus des 90 derniers jours
+    (toute la période s'il y a encore peu de ventes). [{reference, vendus, epingle}]"""
+    def plus_vendus(depuis):
+        return db().execute(
+            "SELECT l.reference, SUM(l.quantite) q FROM ventes_lignes l JOIN ventes v ON v.id = l.vente "
+            "WHERE v.statut != 'annulee' AND v.date >= ? GROUP BY l.reference ORDER BY q DESC LIMIT 60",
+            (depuis,)).fetchall()
+    debut = (datetime.now() - timedelta(days=JOURS_FAVORIS)).strftime("%Y-%m-%d")
+    top = [r for r in plus_vendus(debut) if r[0] in refs_connues]
+    if len(top) < NB_FAVORIS:   # pas encore assez de ventes récentes : on complète avec tout l'historique
+        deja = {r[0] for r in top}
+        top += [r for r in plus_vendus("0000") if r[0] in refs_connues and r[0] not in deja]
+    vendus = {r[0]: r[1] for r in top}
+    epingles = [r for r in favoris_epingles() if r in refs_connues]
+    res = [{"reference": r, "vendus": vendus.get(r, 0), "epingle": True} for r in epingles]
+    for r, q in top:
+        if len(res) >= max(NB_FAVORIS, len(epingles)):
+            break
+        if r not in epingles:
+            res.append({"reference": r, "vendus": q, "epingle": False})
+    return res
+
+
+@app.post("/caisse/favori")
+def caisse_favori():
+    """Épingle (ou retire) un article des favoris de la caisse."""
+    d = request.get_json(force=True, silent=True) or {}
+    ref = str(d.get("reference") or "").strip()
+    if not ref:
+        return jsonify(ok=False), 400
+    l = [r for r in favoris_epingles() if r != ref]
+    if d.get("epingle"):
+        l.append(ref)
+    ecrire_reglage("caisse_favoris", json.dumps(l[:60]))
+    return jsonify(ok=True, epingles=l)
 
 
 @app.post("/caisse/vente")

@@ -507,13 +507,21 @@ def menu(actif):
     return "".join(html)
 
 
-def chemin_logo():
-    """Fichier du logo s'il y en a un (donnees/logo.<ext>)."""
+LOGOS = {"logo": "logo de la société", "logo_magasin": "logo du magasin"}
+
+
+def chemin_logo(quel="logo"):
+    """Fichier du logo s'il y en a un (donnees/logo.<ext> ou donnees/logo_magasin.<ext>)."""
     for nom in os.listdir(DONNEES):
         base, _, ext = nom.rpartition(".")
-        if base == "logo" and ext.lower() in LOGO_FORMATS:
+        if base == quel and ext.lower() in LOGO_FORMATS:
             return os.path.join(DONNEES, nom)
     return None
+
+
+def url_logo(quel="logo"):
+    f = chemin_logo(quel)
+    return f"/logo{'/magasin' if quel == 'logo_magasin' else ''}?v={int(os.path.getmtime(f))}" if f else None
 
 
 CHAMPS_SOCIETE = [("nom", "Nom de la société", "ex. Cliteur SRL"), ("adresse", "Adresse", "Rue, numéro\nCode postal Ville"),
@@ -545,6 +553,17 @@ def fmt_taux(t):
 def societe():
     """Coordonnées de la société (Maintenance) : en-tête des rapports, tickets…"""
     return {cle: reglage("societe_" + cle) for cle, _, _ in CHAMPS_SOCIETE}
+
+
+CHAMPS_MAGASIN = [("nom", "Nom du magasin", "ex. Cliteur — magasin"), ("adresse", "Adresse du magasin", "Rue, numéro\nCode postal Ville"),
+                  ("telephone", "Téléphone du magasin", ""), ("email", "E-mail du magasin", ""),
+                  ("horaires", "Heures d'ouverture", "Lu-Ve 9h-18h\nSa 9h-13h"),
+                  ("message", "Message en bas du ticket", "Merci de votre visite !")]
+
+
+def magasin_infos():
+    """Coordonnées du magasin (Maintenance → Société) : tickets de caisse et rapport du magasin."""
+    return {cle: reglage("magasin_" + cle) for cle, _, _ in CHAMPS_MAGASIN}
 
 
 def logo_html():
@@ -874,6 +893,7 @@ PAGE = """<!doctype html>
  .jauge{display:inline-block;width:120px;height:9px;border-radius:9px;background:#e6ebf2;vertical-align:middle;margin-right:8px;overflow:hidden}
  .jauge span{display:block;height:100%;background:var(--bleu);border-radius:9px}
  .bloc-cle{margin-top:14px;padding:12px 14px;background:#f6f8fb;border-radius:10px;display:flex;flex-direction:column;gap:4px}
+ .soc-sous{margin:14px 0 10px;font-size:16px;color:var(--bleu);border-bottom:1px solid var(--bord);padding-bottom:6px}
  .soc-grille{display:grid;grid-template-columns:minmax(220px,1fr) minmax(260px,1.4fr);gap:28px;align-items:start}
  @media (max-width:760px){.soc-grille{grid-template-columns:1fr}}
  .liste-sauv{margin-top:10px;display:flex;flex-direction:column;gap:4px;font-size:14.5px}
@@ -2579,6 +2599,7 @@ PAGE_RAPPORT = """
    <div>
     <h1>Rapport de gestion{% if r.site == 'magasin' %} — Magasin{% elif r.site == 'depot' %} — Dépôt{% endif %}</h1>
     <div style="font-size:16px">Période du <b>{{ du_fr }}</b> au <b>{{ au_fr }}</b></div>
+    {% if r.site == 'magasin' and mag.nom %}<div class="soc" style="margin-top:6px"><b>🏪 {{ mag.nom }}</b>{% if mag.adresse %} — {{ mag.adresse.splitlines()|join(', ') }}{% endif %}{% if mag.telephone %} · ☎ {{ mag.telephone }}{% endif %}</div>{% endif %}
     <div class="soc" style="margin-top:6px">Établi le {{ genere }} · {% if r.site == 'magasin' %}{{ r.emplacements_site|length }} emplacement(s) : {{ r.emplacements_site[:12]|join(', ') }}
      {%- elif r.site == 'depot' %}{{ r.emplacements_site|length }} emplacement(s) : {{ r.emplacements_site[:12]|join(', ') }}{% if r.emplacements_site|length > 12 %} …{% endif %}
      {%- else %}ventes de la caisse et stock du serveur d'inventaire{% endif %}</div>
@@ -2758,7 +2779,7 @@ def rapport():
         genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
         raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
         logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
-        soc=societe(),
+        soc=societe(), mag=magasin_infos(),
     )
 
 
@@ -3738,8 +3759,11 @@ PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><tit
 </style></head><body>
 <div class="outils"><button onclick="window.print()">🖨 Imprimer</button></div>
 <div class="ticket">
- <div class="centre">{% if logo %}<img src="{{ logo }}"><br>{% endif %}{% if soc.nom %}<b>{{ soc.nom }}</b><br>{% endif %}
-  {% if soc.adresse %}{% for l in soc.adresse.splitlines() %}{{ l }}<br>{% endfor %}{% endif %}{% if soc.telephone %}☎ {{ soc.telephone }}<br>{% endif %}
+ {% set nom = mag.nom or soc.nom %}{% set adr = mag.adresse or soc.adresse %}{% set tel = mag.telephone or soc.telephone %}
+ <div class="centre">{% if logo %}<img src="{{ logo }}"><br>{% endif %}{% if nom %}<b>{{ nom }}</b><br>{% endif %}
+  {% if adr %}{% for l in adr.splitlines() %}{{ l }}<br>{% endfor %}{% endif %}{% if tel %}☎ {{ tel }}<br>{% endif %}
+  {% if mag.email %}{{ mag.email }}<br>{% endif %}
+  {% if soc.nom and soc.nom != nom %}<span class="petit">{{ soc.nom }}</span><br>{% endif %}
   {% if soc.tva %}TVA {{ soc.tva }}<br>{% endif %}<br><b>Ticket n° {{ v.id }}</b><br>
   <span class="petit">{{ v.date[8:10] }}/{{ v.date[5:7] }}/{{ v.date[:4] }} {{ v.date[11:16] }}</span></div>
  {% if v.statut == 'annulee' %}<div class="annule centre">VENTE ANNULÉE</div>{% endif %}
@@ -3754,7 +3778,8 @@ PAGE_TICKET = """<!doctype html><html lang="fr"><head><meta charset="utf-8"><tit
  <table class="petit"><tr><td>Taux TVA</td><td class="n">HTVA</td><td class="n">TVA</td></tr>
   {% for r in recap_tva %}<tr><td>{{ r.taux }}</td><td class="n">{{ euros(r.htva) }}</td><td class="n">{{ euros(r.tva) }}</td></tr>{% endfor %}</table>{% endif %}
  <div class="sep"></div>
- <p class="centre">Merci de votre visite !</p>
+ <p class="centre">{{ mag.message or 'Merci de votre visite !' }}</p>
+ {% if mag.horaires %}<p class="centre petit">Heures d'ouverture :<br>{% for l in mag.horaires.splitlines() %}{{ l }}<br>{% endfor %}</p>{% endif %}
  <p class="centre petit">Ce ticket n'est pas une facture.</p>
 </div>
 {% if imprimer %}<script>window.onload = function () { window.print(); };</script>{% endif %}
@@ -3767,7 +3792,6 @@ def caisse_ticket(vid):
     if v is None:
         return "Ticket introuvable", 404
     lignes = db().execute("SELECT * FROM ventes_lignes WHERE vente = ? ORDER BY id", (vid,)).fetchall()
-    f = chemin_logo()
     fiches = {a["reference"]: a for a in db().execute("SELECT reference, taux_tva FROM articles")}
     recap = {}
     for l in lignes:
@@ -3777,7 +3801,7 @@ def caisse_ticket(vid):
     recap_tva = [{"taux": fmt_taux(t), "htva": r["ttc"] / (1 + t / 100), "tva": r["ttc"] - r["ttc"] / (1 + t / 100)}
                  for t, r in sorted(recap.items(), reverse=True)]
     return render_template_string(PAGE_TICKET, v=v, lignes=lignes, euros=euros, modes=MODES, soc=societe(), recap_tva=recap_tva,
-                                  logo=f"/logo?v={int(os.path.getmtime(f))}" if f else None,
+                                  mag=magasin_infos(), logo=url_logo("logo_magasin") or url_logo(),
                                   imprimer=request.args.get("imprimer"))
 
 
@@ -4236,8 +4260,9 @@ PAGE_MAINTENANCE = """
    </table>
    <p><a class="petit" style="text-decoration:none" href="/maintenance#serveur">↻ Actualiser</a></p>
   </div>
-  <div class="carte-maint" id="societe" data-resume="{{ soc.nom or 'Coordonnées à compléter' }} · {{ 'logo ✓' if logo else 'pas de logo' }}">
-   <h3>🏢 Société et logo</h3>
+  <div class="carte-maint" id="societe" data-resume="{{ soc.nom or 'Coordonnées à compléter' }} · {{ 'logo ✓' if logo else 'pas de logo' }}{{ ' · magasin : ' ~ mag.nom if mag.nom else '' }}">
+   <h3>🏢 Société, magasin et logos</h3>
+   <h4 class="soc-sous">🏢 Société</h4>
    <div class="soc-grille">
    <div>
    <p class="lib" style="margin:0 0 6px">Logo</p>
@@ -4257,6 +4282,33 @@ PAGE_MAINTENANCE = """
     {% for cle, libelle, exemple in champs_societe %}<label class="lib">{{ libelle }}</label>
     {% if cle == 'adresse' %}<textarea name="{{ cle }}" rows="2" placeholder="{{ exemple }}" style="font:inherit;padding:9px 12px;border:1px solid #c9d6e8;border-radius:8px">{{ soc[cle] }}</textarea>
     {% else %}<input name="{{ cle }}" value="{{ soc[cle] }}" placeholder="{{ exemple }}" style="padding:9px 12px">{% endif %}{% endfor %}
+    <button class="petit plein">💾 Enregistrer</button>
+   </form>
+   </div>
+   </div>
+   <h4 class="soc-sous">🏪 Magasin</h4>
+   <div class="soc-grille">
+   <div>
+   <p class="lib" style="margin:0 0 6px">Logo du magasin</p>
+   <p class="nom">Imprimé sur les tickets de caisse à la place du logo de la société (facultatif).</p>
+   <div class="apercu">{% if logo_mag %}<img src="{{ logo_mag }}" alt="Logo du magasin">{% else %}Aucun : le logo de la société est utilisé{% endif %}</div>
+   <form method="post" action="/maintenance/logo" enctype="multipart/form-data" class="ligne-cat">
+    <input type="hidden" name="quel" value="logo_magasin">
+    <input type="file" name="logo" accept=".png,.jpg,.jpeg,.gif,.webp,.svg,image/*" required>
+    <button class="petit plein">{{ 'Remplacer' if logo_mag else 'Envoyer' }}</button>
+   </form>
+   {% if logo_mag %}<form method="post" action="/maintenance/logo/supprimer" style="margin-top:8px"
+         onsubmit="return confirm('Retirer le logo du magasin ?');"><input type="hidden" name="quel" value="logo_magasin">
+         <button class="petit rouge">Retirer le logo du magasin</button></form>{% endif %}
+   </div>
+   <div>
+   <p class="lib" style="margin:0 0 6px">Informations du magasin</p>
+   <p class="nom">Sur les tickets de caisse (en-tête, heures d'ouverture, message) et sur le rapport de gestion du magasin.
+    Une case vide reprend l'information de la société.</p>
+   <form method="post" action="/maintenance/magasin" class="pile" style="max-width:520px">
+    {% for cle, libelle, exemple in champs_magasin %}<label class="lib">{{ libelle }}</label>
+    {% if cle in ('adresse', 'horaires') %}<textarea name="{{ cle }}" rows="2" placeholder="{{ exemple }}" style="font:inherit;padding:9px 12px;border:1px solid #c9d6e8;border-radius:8px">{{ mag[cle] }}</textarea>
+    {% else %}<input name="{{ cle }}" value="{{ mag[cle] }}" placeholder="{{ exemple }}" style="padding:9px 12px">{% endif %}{% endfor %}
     <button class="petit plein">💾 Enregistrer</button>
    </form>
    </div>
@@ -4471,6 +4523,7 @@ def maintenance():
         emplacements=liste_emplacements(), empl_caisse=reglage("emplacement_caisse"),
         mdp_defini=bool(reglage("mdp_stock")), tunnel=etat_tunnel(), sauvegardes=liste_sauvegardes(),
         infos=infos_serveur(), cle=etat_cle(), soc=societe(), champs_societe=CHAMPS_SOCIETE,
+        mag=magasin_infos(), champs_magasin=CHAMPS_MAGASIN, logo_mag=url_logo("logo_magasin"),
         fmt_taux=fmt_taux, tva_defaut=tva_defaut(), taux_belges=TAUX_BELGES_FLOAT,
         vps=reglage("tunnel_vps"), cle_vps=reglage("tunnel_cle_vps"),
         message=request.args.get("ok") or request.args.get("err"), echec=bool(request.args.get("err")),
@@ -5049,8 +5102,9 @@ def maintenance_caisse():
 
 
 @app.get("/logo")
+@app.get("/logo/magasin", endpoint="logo_magasin")
 def logo():
-    f = chemin_logo()
+    f = chemin_logo("logo_magasin" if request.path.endswith("/magasin") else "logo")
     if not f:
         return "Pas de logo", 404
     r = send_from_directory(DONNEES, os.path.basename(f), max_age=86400)
@@ -5060,6 +5114,7 @@ def logo():
 
 @app.post("/maintenance/logo")
 def logo_envoyer():
+    quel = request.form.get("quel") if request.form.get("quel") in LOGOS else "logo"
     fichier = request.files.get("logo")
     if fichier is None or not fichier.filename:
         return redirect(url_for("maintenance", err="Aucun fichier choisi."))
@@ -5077,20 +5132,28 @@ def logo_envoyer():
         valide = any(donnees.startswith(s) for s in signatures[ext])
     if not valide:
         return redirect(url_for("maintenance", err="Ce fichier n'est pas une image valide."))
-    for nom in os.listdir(DONNEES):  # un seul logo à la fois
-        if nom.rpartition(".")[0] == "logo":
+    for nom in os.listdir(DONNEES):  # un seul fichier par logo
+        if nom.rpartition(".")[0] == quel:
             os.remove(os.path.join(DONNEES, nom))
-    with open(os.path.join(DONNEES, f"logo.{ext}"), "wb") as f:
+    with open(os.path.join(DONNEES, f"{quel}.{ext}"), "wb") as f:
         f.write(donnees)
-    return redirect(url_for("maintenance", ok="Logo enregistré ✓") + "#societe")
+    return redirect(url_for("maintenance", ok=f"{LOGOS[quel].capitalize()} enregistré ✓") + "#societe")
 
 
 @app.post("/maintenance/logo/supprimer")
 def logo_supprimer():
-    f = chemin_logo()
+    quel = request.form.get("quel") if request.form.get("quel") in LOGOS else "logo"
+    f = chemin_logo(quel)
     if f:
         os.remove(f)
-    return redirect(url_for("maintenance", ok="Logo retiré ✓") + "#societe")
+    return redirect(url_for("maintenance", ok=f"{LOGOS[quel].capitalize()} retiré ✓") + "#societe")
+
+
+@app.post("/maintenance/magasin")
+def maintenance_magasin():
+    for cle, _, _ in CHAMPS_MAGASIN:
+        ecrire_reglage("magasin_" + cle, (request.form.get(cle) or "").strip()[:300 if cle in ("adresse", "horaires") else 120])
+    return redirect(url_for("maintenance", ok="Informations du magasin enregistrées ✓") + "#societe")
 
 
 COLONNES_ARTICLES = ["reference", "nom", "categorie", "prix", "prix_vente", "par_carton", "cartons_par_gros",

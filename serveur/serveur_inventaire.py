@@ -4169,7 +4169,7 @@ def maintenance_impression():
         elif k == "tiroir_vitesse" and not v.isdigit():
             v = "9600"
         ecrire_reglage("impr_" + k, v)
-    return redirect(url_for("maintenance", ok="Réglages de l'imprimante et du tiroir enregistrés ✓") + "#impression")
+    return redirect(url_for("maintenance", ok="Réglages de l'imprimante et du tiroir enregistrés ✓") + "#caisse")
 
 
 @app.get("/pont-caisse/<nom>")
@@ -4735,8 +4735,8 @@ PAGE_MAINTENANCE = """
     {{ nb_emplacements }} emplacement(s) défini(s)</div>
    <a class="gros" style="display:inline-block;text-decoration:none;margin-top:4px" href="/emplacements">⚙ Configurer les emplacements</a>
   </div>
-  <div class="carte-maint" id="caisse" data-resume="Magasin : {{ empl_caisse or 'non défini' }} · TVA par défaut {{ fmt_taux(tva_defaut) }}">
-   <h3>🛒 Caisse</h3>
+  <div class="carte-maint" id="caisse" data-resume="Magasin : {{ empl_caisse or 'non défini' }} · TVA par défaut {{ fmt_taux(tva_defaut) }} · {{ {'navigateur': 'Impression par le navigateur', 'pont': 'Imprimante tickets du poste de caisse', 'reseau': 'Imprimante réseau'}[impr.mode] }} · tiroir : {{ {'aucun': 'aucun', 'imprimante': 'sur l’imprimante', 'module': 'module USB'}[impr.tiroir_mode] }}">
+   <h3>🛒 Caisse, imprimante et tiroir</h3>
    <p class="nom">Emplacement où se trouve la caisse : chaque vente retire les pièces vendues du stock de cet
     emplacement (et une vente annulée les remet).</p>
    <form method="post" action="/maintenance/caisse" class="ligne-cat" style="margin-top:10px">
@@ -4754,9 +4754,8 @@ PAGE_MAINTENANCE = """
     <button class="petit plein">Enregistrer</button>
    </form>
    {% if not emplacements %}<p class="nom">Créez d'abord les emplacements (<a class="lien" href="/emplacements">Emplacements</a>).</p>{% endif %}
-  </div>
-  <div class="carte-maint" id="impression" data-resume="{{ {'navigateur': 'Impression par le navigateur', 'pont': 'Imprimante tickets du poste de caisse', 'reseau': 'Imprimante réseau'}[impr.mode] }} · tiroir : {{ {'aucun': 'aucun', 'imprimante': 'sur l’imprimante', 'module': 'module USB'}[impr.tiroir_mode] }}">
-   <h3>🖨️ Imprimante tickets et tiroir-caisse</h3>
+   <div id="impression">
+   <h4 class="soc-sous">🖨️ Imprimante tickets et tiroir-caisse</h4>
    <form method="post" action="/maintenance/impression" class="pile" id="form-impr" style="max-width:none">
     <div class="soc-grille">
     <div>
@@ -4843,6 +4842,7 @@ PAGE_MAINTENANCE = """
      4. Double-cliquer demarrer-pont.bat, et en mettre un raccourci dans le dossier de démarrage (Win+R : <code>shell:startup</code>).</p>
     <p class="nom">Chrome peut demander la première fois l’autorisation d’accéder « aux appareils du réseau local » : répondre Autoriser.</p>
    </details>
+   </div>
   </div>
   <div class="carte-maint" id="site-articles" data-resume="Ajouter les articles du catalogue en ligne">
    <h3>🌐 Articles du site cliteur.be</h3>

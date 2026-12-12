@@ -2169,6 +2169,11 @@ def api_mobile():
     )
 
 # ---------------------------------------------------------------- rapport pour le comptable
+ONGLETS_RAPPORT = """ <div class=\"onglets-rapport pas-imprime\">
+  <a href=\"/rapport\" class=\"{{ 'actif' if onglet == 'gestion' else '' }}\">📊 Rapport de gestion</a>
+  <a href=\"/rapport/inventaire\" class=\"{{ 'actif' if onglet == 'inventaire' else '' }}\">📦 Rapport d'inventaire</a>
+ </div>
+"""
 
 MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
            "novembre", "décembre"]
@@ -2276,6 +2281,9 @@ PAGE_RAPPORT = """
   .rapport-form label{font-size:13px;font-weight:700;color:var(--gris);display:flex;flex-direction:column;gap:4px}
   .rapport-form input{font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px}
   .rapides{display:flex;gap:6px;flex-wrap:wrap}
+  .onglets-rapport{display:flex;gap:8px;margin-bottom:12px}
+  .onglets-rapport a{padding:9px 16px;border-radius:999px;background:#fff;box-shadow:var(--ombre);text-decoration:none;color:var(--bleu);font-weight:700}
+  .onglets-rapport a.actif{background:var(--bleu);color:#fff}
   .rapides a{font-size:13px;padding:6px 10px;border-radius:999px;background:#e3ebf7;color:var(--bleu);text-decoration:none;font-weight:600}
   .feuille{background:#fff;border-radius:14px;box-shadow:var(--ombre);padding:34px 40px;max-width:1000px;margin:0 auto;color:#0f172a}
   .feuille .tete{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;border-bottom:3px solid var(--bleu);padding-bottom:16px}
@@ -2304,6 +2312,10 @@ PAGE_RAPPORT = """
     a{color:inherit;text-decoration:none}
   }
  </style>
+ <div class="onglets-rapport pas-imprime">
+  <a href="/rapport" class="{{ 'actif' if onglet == 'gestion' else '' }}">📊 Rapport de gestion</a>
+  <a href="/rapport/inventaire" class="{{ 'actif' if onglet == 'inventaire' else '' }}">📦 Rapport d'inventaire</a>
+ </div>
  <form class="rapport-form" method="get">
   <label>Du<input type="date" name="du" value="{{ du }}"></label>
   <label>Au<input type="date" name="au" value="{{ au }}"></label>
@@ -2430,10 +2442,188 @@ def rapport():
                   ("Année dernière", j.replace(year=j.year - 1, month=1, day=1), j.replace(year=j.year - 1, month=12, day=31))]
     tva_txt = f"{tva:g}".replace(".", ",")
     return render_template_string(
-        entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, du=du.isoformat(), au=au.isoformat(),
+        entete("Rapport", "rapport") + PAGE_RAPPORT, r=r, euros=euros, onglet="gestion", du=du.isoformat(), au=au.isoformat(),
         du_fr=du.strftime("%d/%m/%Y"), au_fr=au.strftime("%d/%m/%Y"), tva_txt=tva_txt,
         genere=datetime.now().strftime("%d/%m/%Y à %H:%M"), genere_date=datetime.now().strftime("%d/%m/%Y"),
         raccourcis=[(l, a.isoformat(), b.isoformat()) for l, a, b in raccourcis],
+        logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
+        societe=reglage("societe_nom"), adresse=reglage("societe_adresse"), num_tva=reglage("societe_tva"),
+    )
+
+
+# ---- rapport d'inventaire (état d'inventaire valorisé, signé)
+def lignes_inventaire(inv_id):
+    """Saisies retenues de l'inventaire : un recomptage remplace ce qui précède pour l'article à cet emplacement."""
+    fiches = {a["reference"]: a for a in db().execute("SELECT * FROM articles")}
+    saisies = db().execute(f"SELECT *, ({PIECES_LIGNE}) pieces FROM saisies WHERE inventaire = ?", (inv_id,)).fetchall()
+    debut_recompte = {}
+    groupes = {}
+    for x in saisies:
+        if x["recomptage"]:
+            cle_g = (x["reference"], x["emplacement"], x["recomptage"] if x["recomptage"] > 0 else x["id"])
+            groupes[cle_g] = min(groupes.get(cle_g, x["date"]), x["date"])
+    for (ref, empl, _), d in groupes.items():
+        if d > debut_recompte.get((ref, empl), ""):
+            debut_recompte[(ref, empl)] = d
+    res = {}
+    for x in saisies:
+        cle = (x["reference"], x["emplacement"])
+        if x["date"] < debut_recompte.get(cle, ""):
+            continue
+        f = fiches.get(x["reference"])
+        e = res.setdefault(cle, {"reference": x["reference"], "emplacement": x["emplacement"] or "(sans emplacement)",
+                                 "nom": (f["nom"] if f else "") or "", "categorie": ((f["categorie"] if f else "") or x["categorie"]
+                                                                                    or "(sans catégorie)"),
+                                 "palettes": 0, "gros": 0, "cartons": 0, "vrac": 0, "pieces": 0, "valeur": 0,
+                                 "prix": 0, "nb": 0, "recompte": cle in debut_recompte})
+        prix = x["prix"] or ((f["prix"] if f else 0) or 0)
+        e["prix"] = prix or e["prix"]
+        e["pieces"] += x["pieces"] or 0
+        e["valeur"] += (x["pieces"] or 0) * prix
+        e["nb"] += 1
+        e[{"palette": "palettes", "gros": "gros", "carton": "cartons"}.get(x["unite"], "vrac")] += x["quantite"]
+    return list(res.values()), fiches, saisies
+
+
+def detail_quantite(l):
+    morceaux = [(l["palettes"], "pal."), (l["gros"], "gros ctn"), (l["cartons"], "ctn")]
+    txt = " + ".join(f"{n} {u}" for n, u in morceaux if n)
+    if l["vrac"]:
+        txt += (" + " if txt else "") + f"{l['vrac']} pcs"
+    return txt if (txt and txt != f"{l['pieces']} pcs") else ""
+
+
+PAGE_RAPPORT_INVENTAIRE = """
+ {style}
+ """ + ONGLETS_RAPPORT + """
+ <form class="rapport-form" method="get">
+  <label>Inventaire<select name="inv" style="font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px;min-width:260px">
+   {% for i in inventaires %}<option value="{{ i.id }}" {% if i.id == inv.id %}selected{% endif %}>{{ i.nom }}{{ ' (en cours)' if i.actif else '' }}</option>{% endfor %}</select></label>
+  <label>Détail groupé par<select name="groupe" style="font:inherit;padding:8px 10px;border:1px solid #c9d6e8;border-radius:8px">
+   <option value="emplacement" {% if groupe == 'emplacement' %}selected{% endif %}>Emplacement</option>
+   <option value="categorie" {% if groupe == 'categorie' %}selected{% endif %}>Catégorie</option>
+   <option value="aucun" {% if groupe == 'aucun' %}selected{% endif %}>Récapitulatif seulement</option></select></label>
+  <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="non_comptes" value="1" {% if non_comptes %}checked{% endif %}> Articles non comptés</label>
+  <button class="petit plein">Afficher</button>
+  <span style="flex:1"></span>
+  <button type="button" class="petit plein" onclick="window.print()">🖨 Imprimer / PDF</button>
+  <a class="petit" style="text-decoration:none" href="/export/{{ inv.id }}/totaux.csv">⬇ Totaux (CSV)</a>
+  <a class="petit" style="text-decoration:none" href="/export/{{ inv.id }}/detail.csv">⬇ Détail (CSV)</a>
+ </form>
+
+ <div class="feuille">
+  <div class="tete">
+   <div>
+    <h1>État d'inventaire</h1>
+    <div style="font-size:16px"><b>{{ inv.nom }}</b></div>
+    <div class="soc" style="margin-top:6px">Commencé le {{ debut }}{% if fin %} · dernière saisie le {{ fin }}{% endif %} · établi le {{ genere }}</div>
+   </div>
+   <div style="text-align:right">
+    {% if logo %}<img src="{{ logo }}" alt=""><br>{% endif %}
+    <div class="soc">{% if societe %}<b>{{ societe }}</b><br>{% endif %}{% if adresse %}{{ adresse|replace('\\n', '<br>')|safe }}<br>{% endif %}{% if num_tva %}TVA {{ num_tva }}{% endif %}</div>
+   </div>
+  </div>
+
+  <div class="kpis">
+   <div class="kpi"><span>Valeur de l'inventaire</span><b>{{ euros(t.valeur) }}</b><small>au prix d'achat HTVA</small></div>
+   <div class="kpi"><span>Pièces comptées</span><b>{{ '{:,}'.format(t.pieces).replace(',', ' ') }}</b><small>{{ t.refs }} référence(s)</small></div>
+   <div class="kpi"><span>Emplacements</span><b>{{ t.empl }}</b><small>{{ t.saisies }} saisie(s)</small></div>
+   <div class="kpi"><span>Comptage</span><b>{{ t.appareils|length }} appareil(s)</b><small>{{ t.appareils|join(', ')|truncate(60) }}</small></div>
+  </div>
+
+  <h2>1. Récapitulatif par catégorie</h2>
+  <div class="bloc-r"><table><tr><th>Catégorie</th><th class="n">Références</th><th class="n">Pièces</th><th class="n">Valeur</th><th class="n">Part</th></tr>
+   {% for c in par_cat %}<tr><td>{{ c.nom }}</td><td class="n">{{ c.refs }}</td><td class="n">{{ c.pieces }}</td><td class="n">{{ euros(c.valeur) }}</td>
+    <td class="n">{{ '%.1f'|format(c.valeur / t.valeur * 100 if t.valeur else 0) }} %</td></tr>
+   {% else %}<tr><td colspan="5" class="nom">Rien n'a encore été compté dans cet inventaire.</td></tr>{% endfor %}
+   <tr class="total"><td>Total</td><td class="n">{{ t.refs }}</td><td class="n">{{ t.pieces }}</td><td class="n">{{ euros(t.valeur) }}</td><td class="n">100 %</td></tr>
+  </table></div>
+
+  <h2>2. Récapitulatif par emplacement</h2>
+  <div class="bloc-r"><table><tr><th>Emplacement</th><th class="n">Références</th><th class="n">Pièces</th><th class="n">Valeur</th></tr>
+   {% for e in par_empl %}<tr><td>{{ e.nom }}</td><td class="n">{{ e.refs }}</td><td class="n">{{ e.pieces }}</td><td class="n">{{ euros(e.valeur) }}</td></tr>{% endfor %}
+   <tr class="total"><td>Total</td><td class="n">{{ t.refs }}</td><td class="n">{{ t.pieces }}</td><td class="n">{{ euros(t.valeur) }}</td></tr>
+  </table></div>
+
+  {% if groupes %}<h2>3. Détail par {{ 'emplacement' if groupe == 'emplacement' else 'catégorie' }}</h2>
+  {% for g in groupes %}<div class="bloc-r groupe-inv">
+   <h3>{{ '📍 ' if groupe == 'emplacement' else '' }}{{ g.nom }} <span class="soc">— {{ g.lignes|length }} réf. · {{ g.pieces }} pcs · {{ euros(g.valeur) }}</span></h3>
+   <table><tr><th>Référence</th><th>Désignation</th>{% if groupe == 'emplacement' %}<th>Catégorie</th>{% else %}<th>Emplacement</th>{% endif %}
+    <th class="n">Quantité</th><th class="n">Pièces</th><th class="n">Prix unit.</th><th class="n">Valeur</th></tr>
+    {% for l in g.lignes %}<tr><td><b>{{ l.reference }}</b>{% if l.recompte %} <span class="soc">↻</span>{% endif %}</td><td>{{ l.nom }}</td>
+     <td class="soc">{{ l.categorie if groupe == 'emplacement' else l.emplacement }}</td>
+     <td class="n soc">{{ dq(l) }}</td><td class="n">{{ l.pieces }}</td>
+     <td class="n">{% if l.prix %}{{ euros(l.prix) }}{% else %}<span style="color:var(--rouge)">—</span>{% endif %}</td><td class="n">{{ euros(l.valeur) }}</td></tr>{% endfor %}
+    <tr class="total"><td colspan="4">Sous-total {{ g.nom }}</td><td class="n">{{ g.pieces }}</td><td></td><td class="n">{{ euros(g.valeur) }}</td></tr>
+   </table></div>{% endfor %}{% endif %}
+
+  {% if sans_prix or (non_comptes and liste_non_comptes) or recomptages %}<h2>Contrôles</h2>
+  {% if sans_prix %}<div class="avert">⚠ <b>{{ sans_prix|length }} article(s) compté(s) sans prix d'achat</b> (valorisés à 0 €) :
+   {{ sans_prix[:40]|join(', ') }}{% if sans_prix|length > 40 %} …{% endif %}</div>{% endif %}
+  {% if recomptages %}<div class="avert">🔢 <b>{{ recomptages|length }} recomptage(s) encore demandé(s)</b> :
+   {% for r in recomptages[:20] %}{{ r.reference }} ({{ r.emplacement or '—' }}){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+  {% if non_comptes and liste_non_comptes %}<div class="bloc-r" style="margin-top:10px">
+   <b>{{ liste_non_comptes|length }} article(s) du catalogue non compté(s)</b> dans cet inventaire :
+   <div class="soc" style="columns:3;margin-top:6px">{% for a in liste_non_comptes %}<div>{{ a.reference }} — {{ a.nom|truncate(28) }}</div>{% endfor %}</div></div>{% endif %}
+  {% endif %}
+
+  <div class="signatures bloc-r">
+   <div><b>Inventaire réalisé par</b><span>Nom : </span><span>Date : </span><span>Signature : </span></div>
+   <div><b>Pour accord (responsable)</b><span>Nom : </span><span>Date : </span><span>Signature : </span></div>
+  </div>
+  <div class="note"><b>Méthode.</b> Quantités comptées avec les téléphones et la page web pendant l'inventaire, converties en pièces
+   (palettes, gros cartons et cartons × leur contenance). Un recomptage (↻) remplace le comptage précédent de l'article à cet emplacement.
+   Valeur = pièces × prix d'achat unitaire HTVA enregistré pour l'article.</div>
+ </div>
+</main></body></html>"""
+
+
+@app.get("/rapport/inventaire")
+def rapport_inventaire():
+    inventaires = db().execute("SELECT * FROM inventaires ORDER BY id DESC").fetchall()
+    try:
+        inv = db().execute("SELECT * FROM inventaires WHERE id = ?", (int(request.args.get("inv", 0)),)).fetchone()
+    except ValueError:
+        inv = None
+    inv = inv or inventaire_actif()
+    groupe = request.args.get("groupe") if request.args.get("groupe") in ("emplacement", "categorie", "aucun") else "emplacement"
+    non_comptes = bool(request.args.get("non_comptes"))
+    lignes, fiches, saisies = lignes_inventaire(inv["id"])
+    lignes = [l for l in lignes if l["pieces"]]
+    par = {}
+    for cle, nom_cle in (("categorie", "cat"), ("emplacement", "empl")):
+        d = {}
+        for l in lignes:
+            e = d.setdefault(l[cle], {"nom": l[cle], "refs": set(), "pieces": 0, "valeur": 0, "lignes": []})
+            e["refs"].add(l["reference"])
+            e["pieces"] += l["pieces"]
+            e["valeur"] += l["valeur"]
+            e["lignes"].append(l)
+        for e in d.values():
+            e["refs"] = len(e["refs"])
+            e["lignes"].sort(key=lambda x: (cle_naturelle(x["reference"]), cle_naturelle(x["emplacement"])))
+        par[nom_cle] = sorted(d.values(), key=lambda x: cle_naturelle(x["nom"]))
+    comptees = {l["reference"] for l in lignes}
+    t = {"valeur": sum(l["valeur"] for l in lignes), "pieces": sum(l["pieces"] for l in lignes), "refs": len(comptees),
+         "empl": len(par["empl"]), "saisies": len(saisies),
+         "appareils": sorted({x["appareil"] for x in saisies if x["appareil"]})}
+    dates = sorted(x["date"] for x in saisies)
+    fr = lambda d: f"{d[8:10]}/{d[5:7]}/{d[:4]}" + (f" {d[11:16]}" if len(d) > 11 else "")
+    style = PAGE_RAPPORT[PAGE_RAPPORT.index("<style>"):PAGE_RAPPORT.index("</style>") + 8]
+    style = style.replace("</style>", """ .groupe-inv h3{font-size:15px;margin:18px 0 6px}
+  .signatures{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:34px}
+  .signatures div{border:1px solid var(--bord);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:14px;min-height:130px}
+  .signatures span{border-bottom:1px dotted #94a3b8;padding-bottom:2px;font-size:13px;color:#475569}
+ </style>""")
+    return render_template_string(
+        entete("Rapport d'inventaire", "rapport") + PAGE_RAPPORT_INVENTAIRE.replace("{style}", style),
+        onglet="inventaire", inventaires=inventaires, inv=inv, groupe=groupe, non_comptes=non_comptes, euros=euros,
+        t=t, par_cat=par["cat"], par_empl=par["empl"], dq=detail_quantite,
+        groupes=[] if groupe == "aucun" else (par["empl"] if groupe == "emplacement" else par["cat"]),
+        sans_prix=sorted({l["reference"] for l in lignes if not l["prix"]}, key=cle_naturelle),
+        recomptages=[r for r in recomptages_ouverts()] if inv["actif"] else [],
+        liste_non_comptes=sorted((a for r, a in fiches.items() if r not in comptees), key=lambda a: cle_naturelle(a["reference"])),
+        debut=fr(inv["debut"]), fin=fr(dates[-1]) if dates else "", genere=datetime.now().strftime("%d/%m/%Y à %H:%M"),
         logo=("/logo?v=%d" % int(os.path.getmtime(chemin_logo()))) if chemin_logo() else "",
         societe=reglage("societe_nom"), adresse=reglage("societe_adresse"), num_tva=reglage("societe_tva"),
     )

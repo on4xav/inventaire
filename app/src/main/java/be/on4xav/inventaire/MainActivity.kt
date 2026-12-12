@@ -1392,14 +1392,15 @@ class MainActivity : AppCompatActivity() {
         b.compteur.text = "v$version — $resume — $valeur — $ligneSynchro"
         b.compteurListe.text = "$resume\n$valeur\n$ligneSynchro"
         b.btnListe.text = "Liste (${affichees.size})"
-        b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${store.emplacements().count { duSite(it) }} emplacement(s) ici · " +
+        b.accueilInfo.text = "${entrees.size} saisie(s) en cours\n${if (siteCourant == null) "${store.emplacements().size} emplacement(s)" else "${store.emplacements().count { duSite(it) }} emplacement(s) ici"} · " +
             "${store.fiches().size} article(s) connu(s)"
         val tousRc = store.recomptagesAFaire()
         val aRecompter = tousRc.count { recomptageIci(it) }
         val ailleurs = tousRc.size - aRecompter
         if (ailleurs > 0 && siteCourant != null) b.accueilInfo.append("\n⚠ $ailleurs autre(s) à recompter au " +
             (if (siteCourant == "magasin") "dépôt" else "magasin"))
-        b.btnAccueilRecomptages.visibility = if (aRecompter > 0) View.VISIBLE else View.GONE
+        // rien avant d'avoir choisi le lieu (magasin / dépôt)
+        b.btnAccueilRecomptages.visibility = if (aRecompter > 0 && siteCourant != null) View.VISIBLE else View.GONE
         b.btnAccueilRecomptages.text = "⚠   À recompter ($aRecompter)"
         b.accueilVersion.text = "v$version — $ligneSynchro"
     }

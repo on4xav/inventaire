@@ -239,13 +239,13 @@ function afficher(page) {
 }
 function majAccueil() {
   $("site-nom").textContent = site ? "Inventaire au " + SITES[site].replace(/^\S+ /, "").toLowerCase() : "Choisir le site";
-  $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${emplacementsDuSite().length} emplacement(s) ici`
+  $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${site ? emplacementsDuSite().length + " emplacement(s) ici" : D.emplacements.length + " emplacements"}`
                                       : "⚠ Raspberry injoignable — vérifiez le Wi-Fi";
   $("etat-inv").className = "etat" + (enligne ? "" : " mauvais");
   if ($("p-accueil").classList.contains("active")) $("titre").textContent = (D.inventaire || "Inventaire") + lieu();
   else if ($("p-saisie").classList.contains("active")) $("titre").textContent = "Inventaire" + lieu();
   const rc = recomptagesAFaire();
-  $("btn-recomptages").classList.toggle("cache", !rc.length);
+  $("btn-recomptages").classList.toggle("cache", !rc.length || !site);   // rien avant d'avoir choisi le lieu
   $("nb-recomptages").textContent = rc.length + " demande(s) du serveur";
   const ail = recomptagesAilleurs();
   if (ail > 0 && enligne) $("etat-inv").textContent += ` · ⚠ ${ail} à recompter au ${site === "magasin" ? "dépôt" : "magasin"}`;

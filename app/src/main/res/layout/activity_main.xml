@@ -754,9 +754,11 @@
         android:visibility="gone">
 
         <TextView
+            android:id="@+id/accueilTitre"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
+            android:gravity="center"
             android:text="Inventaire"
             android:textColor="#1F5FAD"
             android:textSize="36sp"

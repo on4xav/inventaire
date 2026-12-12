@@ -179,6 +179,7 @@ let etape = 1, empl = "", ref = "", unite = "piece", recomptage = null, photo = 
 let site = null;   // magasin ou dépôt : choisi à chaque lancement
 const SITES = {magasin: "🏪 Magasin", depot: "🏭 Dépôt"};
 const siteDe = e => (D.sites || {})[e] || null;   // null = pas encore connu du serveur : proposé partout
+const lieu = () => site ? " · " + SITES[site] : "";
 const emplacementsDuSite = () => D.emplacements.filter(e => !site || !siteDe(e) || siteDe(e) === site);
 
 function toast(t, ms) { const e = $("toast"); e.textContent = t; e.classList.add("visible");
@@ -233,7 +234,7 @@ function afficher(page) {
   ["p-accueil", "p-saisie", "p-liste"].forEach(p => $(p).classList.toggle("active", p === page));
   $("btn-accueil").classList.toggle("cache", page === "p-accueil");
   $("navigation").classList.toggle("visible", page === "p-saisie");
-  $("titre").textContent = page === "p-liste" ? "Mes saisies" : page === "p-saisie" ? "Inventaire" : (D.inventaire || "Inventaire");
+  $("titre").textContent = (page === "p-liste" ? "Mes saisies" : page === "p-saisie" ? "Inventaire" : (D.inventaire || "Inventaire")) + lieu();
   window.scrollTo(0, 0);
 }
 function majAccueil() {
@@ -241,7 +242,8 @@ function majAccueil() {
   $("etat-inv").textContent = enligne ? `${D.inventaire} · ${D.articles.length} articles · ${emplacementsDuSite().length} emplacement(s) ici`
                                       : "⚠ Raspberry injoignable — vérifiez le Wi-Fi";
   $("etat-inv").className = "etat" + (enligne ? "" : " mauvais");
-  if ($("p-accueil").classList.contains("active")) $("titre").textContent = D.inventaire || "Inventaire";
+  if ($("p-accueil").classList.contains("active")) $("titre").textContent = (D.inventaire || "Inventaire") + lieu();
+  else if ($("p-saisie").classList.contains("active")) $("titre").textContent = "Inventaire" + lieu();
   const rc = recomptagesAFaire();
   $("btn-recomptages").classList.toggle("cache", !rc.length);
   $("nb-recomptages").textContent = rc.length + " demande(s) du serveur";

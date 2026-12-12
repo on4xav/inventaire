@@ -325,7 +325,19 @@ class MainActivity : AppCompatActivity() {
         return store.siteDe(empl)?.let { it == s } ?: true
     }
 
+    /** Titre suivi du lieu de l'inventaire en plus petit (ex. « ② Article  · 🏪 Magasin »). */
+    private fun avecSite(titre: String, taille: Float = 0.62f): CharSequence {
+        val s = siteCourant ?: return titre
+        val suite = "  · ${nomSite(s)}"
+        return android.text.SpannableString(titre + suite).apply {
+            setSpan(android.text.style.RelativeSizeSpan(taille), titre.length, length, 0)
+            setSpan(android.text.style.ForegroundColorSpan(0xFF7A5200.toInt()), titre.length, length, 0)
+        }
+    }
+
     private fun majSite() {
+        b.accueilTitre.text = avecSite("Inventaire", 0.6f)
+        b.titreEtape.text = avecSite(when (etape) { 1 -> "① Emplacement"; 2 -> "② Article"; else -> "③ Quantité" })
         b.btnAccueilSite.text = if (siteCourant == null) "📍   Choisir le site"
         else "📍   Inventaire au ${nomSite(siteCourant).substringAfter(' ').lowercase(Locale.FRANCE)}  (changer)"
     }
@@ -526,7 +538,7 @@ class MainActivity : AppCompatActivity() {
 
         when (n) {
             1 -> {
-                b.titreEtape.text = if (siteCourant == null) "① Emplacement" else "① Emplacement — ${nomSite(siteCourant)}"
+                b.titreEtape.text = avecSite("① Emplacement")
                 b.champLayout.hint = "Emplacement (rayon, étagère…)"
                 b.champ.setText(emplCourant, false)
                 suggestions.remplacer(emplacementsConnus())
@@ -534,7 +546,7 @@ class MainActivity : AppCompatActivity() {
                 modeTexte = modeTexteEmplacement
             }
             2 -> {
-                b.titreEtape.text = "② Article"
+                b.titreEtape.text = avecSite("② Article")
                 b.champLayout.hint = "Référence de l'article"
                 b.champ.setText(refCourante, false)
                 suggestions.remplacer(articlesConnus())
@@ -542,7 +554,7 @@ class MainActivity : AppCompatActivity() {
                 modeTexte = modeTexteArticle
             }
             3 -> {
-                b.titreEtape.text = "③ Quantité"
+                b.titreEtape.text = avecSite("③ Quantité")
                 b.quantite.setText("1")
                 b.parCarton.setText(store.parCarton(refCourante)?.toString() ?: "")
                 b.cartonsParGros.setText(store.cartonsParGros(refCourante)?.toString() ?: "")
